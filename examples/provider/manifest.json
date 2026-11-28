@@ -1,0 +1,14 @@
+{
+  "package": "com.example.provider",
+  "name": "Echo Provider",
+  "version": "1.0.0",
+  "author": "OPENICE examples",
+  "description": "Returns the text supplied by a caller.",
+  "types": ["plugin"],
+  "dependencies": {},
+  "routes": [{"method":"GET","path":"/info"}],
+  "functions": [
+    {"name":"info","input":"{}","output":"Manifest"},
+    {"name":"echo","input":"{\"text\":\"string\"}","output":"{\"text\":\"string\"}"}
+  ]
+}

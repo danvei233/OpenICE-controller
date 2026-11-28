@@ -1,0 +1,11 @@
+{
+  "package": "com.example.consumer",
+  "name": "Echo Consumer",
+  "version": "1.0.0",
+  "author": "OPENICE examples",
+  "description": "Calls Echo Provider and stores successful replies in its own database.",
+  "types": ["plugin"],
+  "dependencies": {"com.example.provider":"1.0.0"},
+  "routes": [{"method":"GET","path":"/info"},{"method":"POST","path":"/echo"}],
+  "functions": [{"name":"info","input":"{}","output":"Manifest"}]
+}

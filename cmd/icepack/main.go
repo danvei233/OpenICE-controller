@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -22,7 +23,10 @@ type bins []string
 
 func (b *bins) String() string     { return strings.Join(*b, ",") }
 func (b *bins) Set(s string) error { *b = append(*b, s); return nil }
-func pack(manifest, out string, binaries []string, contractsDir string) error {
+
+type presentationSources struct{ logo, ui string }
+
+func pack(manifest, out string, binaries []string, contractsDir string, presentation ...presentationSources) error {
 	if manifest == "" || out == "" || len(binaries) == 0 {
 		return errors.New("required: -manifest FILE -out FILE -bin PLATFORM=FILE")
 	}
@@ -61,6 +65,65 @@ func pack(manifest, out string, binaries []string, contractsDir string) error {
 		}
 		files[dst] = src
 		keys = append(keys, dst)
+	}
+	var source presentationSources
+	if len(presentation) > 0 {
+		source = presentation[0]
+	}
+	if m.Logo != "" && m.Logo != "runtime" {
+		if source.logo == "" {
+			return fmt.Errorf("manifest declares %s; supply -logo FILE", m.Logo)
+		}
+		files[m.Logo] = source.logo
+		keys = append(keys, m.Logo)
+	} else if source.logo != "" {
+		return errors.New("-logo requires a manifest with a bundled logo")
+	}
+	if pages := m.DeclaredWebPages(); len(pages) > 0 {
+		if source.ui == "" {
+			return errors.New("manifest declares web; supply -ui DIST")
+		}
+		count, total := 0, int64(0)
+		err := filepath.WalkDir(source.ui, func(file string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if entry.IsDir() {
+				return nil
+			}
+			rel, e := filepath.Rel(source.ui, file)
+			if e != nil {
+				return e
+			}
+			rel = filepath.ToSlash(rel)
+			info, e := entry.Info()
+			if e != nil {
+				return e
+			}
+			size := info.Size()
+			if !bundle.WebAssetName(rel) || !info.Mode().IsRegular() || size < 1 || size > bundle.MaxWebFile {
+				return fmt.Errorf("invalid UI asset: %s", rel)
+			}
+			count++
+			total += size
+			if count > 128 || total > bundle.MaxWeb {
+				return errors.New("UI assets exceed 128 files or 8 MiB")
+			}
+			dst := "ui/" + rel
+			files[dst] = file
+			keys = append(keys, dst)
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		for _, page := range pages {
+			if files["ui/"+page.Entry] == "" {
+				return fmt.Errorf("UI build is missing federation entry %q for page %q", page.Entry, page.ID)
+			}
+		}
+	} else if source.ui != "" {
+		return errors.New("-ui requires a web declaration")
 	}
 	sort.Strings(keys)
 	if err := os.MkdirAll(filepath.Dir(out), 0755); err != nil {
@@ -106,7 +169,22 @@ func pack(manifest, out string, binaries []string, contractsDir string) error {
 			f.Close()
 			return fmt.Errorf("invalid image: %s", files[dst])
 		}
-		err = add(dst, 0555, f)
+		mode := os.FileMode(0555)
+		switch {
+		case dst == m.Logo:
+			if st.Size() > bundle.MaxLogo {
+				f.Close()
+				return errors.New("logo exceeds 512 KiB")
+			}
+			mode = 0444
+		case strings.HasPrefix(dst, "ui/"):
+			if st.Size() > bundle.MaxWebFile {
+				f.Close()
+				return errors.New("UI asset exceeds 4 MiB")
+			}
+			mode = 0444
+		}
+		err = add(dst, mode, f)
 		f.Close()
 		if err != nil {
 			return err
@@ -131,10 +209,12 @@ func main() {
 	manifest := flag.String("manifest", "", "manifest.json path")
 	out := flag.String("out", "", "output .zip path")
 	contracts := flag.String("interfaces", "Interface", "custom interface directory")
+	logo := flag.String("logo", "", "bundled PNG, JPEG or GIF (matches manifest logo)")
+	ui := flag.String("ui", "", "directory of compiled web assets")
 	var b bins
 	flag.Var(&b, "bin", "platform=image path (repeatable), e.g. linux_amd64=build/plugin")
 	flag.Parse()
-	if err := pack(*manifest, *out, b, *contracts); err != nil {
+	if err := pack(*manifest, *out, b, *contracts, presentationSources{*logo, *ui}); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

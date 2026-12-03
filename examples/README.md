@@ -15,10 +15,13 @@
 | `app.DB()` | 获取插件私有的 `*gorm.DB`。用 `WithContext(ctx)` 执行查询、写入和迁移。 |
 | `app.Catalog(ctx)` | 获取宿主当前的插件清单列表，检查依赖插件公开的函数。 |
 | `app.Config(ctx, &config)` | 将控制器中保存的本插件配置解码到结构体或 map。 |
+| `app.SetLogo(ctx, binary)` | 提交插件 Logo；在清单声明 `"logo":"runtime"`，并在 `setup` 中调用。 |
 | `app.Logger().Info(ctx, message)` | 写入带插件身份的宿主日志；另有 `Debug`、`Warn`、`Error`。 |
 | `app.Call(ctx, pkg, function, input, &output)` | 让宿主调用目标插件的公开函数，输入和输出经 JSON 编码。 |
 
 跨插件调用时，请在清单 `dependencies` 中声明目标包及版本约束。函数和初始化逻辑使用 SDK 传入的 `ctx`，Gin 处理器使用 `c.Request.Context()`。这些上下文关联当前调用的身份、取消信号和回调通道。数据库迁移示例位于 `consumer/main.go`；函数的输入验证示例位于 `provider/main.go`。函数清单中的 `input`、`output` 字符串描述 JSON 格式，具体字段校验在处理器中完成。
+
+`presentation` 和 `provider-ui` 是 Echo 工作台示例：以 Module Federation 提供模拟 Hyper-V 的主机概览和虚拟机管理，并演示 Logo、Markdown 和配置表单。见 [插件页面与配置](../docs/plugin-presentation.md)。
 
 每次宿主请求拥有独立的回调流；处理器返回时该流结束。请在返回之前完成依赖调用、配置读取及宿主日志写入。SDK 为每次调用设置 30 秒上限，宿主可指定更短的截止时间。每次请求最多发起 128 次宿主回调；HTTP 请求体上限为 2 MiB，响应体上限为 8 MiB，请求和响应头各为 64 KiB。所有处理器应在 `setup` 返回前完成注册。
 

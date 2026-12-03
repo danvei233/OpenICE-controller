@@ -1,0 +1,23 @@
+{
+  "name": "vm_lookup",
+  "unique": true,
+  "description": "用 Protobuf 消息查询一台虚拟机，HTTP 和插件函数共用同一份类型定义。",
+  "proto_descriptor": "vm_lookup.pb",
+  "routes": [
+    {
+      "method": "POST",
+      "path": "/vms/lookup",
+      "proto": {
+        "method": "openice.vm.v1.VMDirectory.Lookup",
+        "sha256": "5c5c917990c6ed25829f836fa65a91d0c0f8741fd0427f7fd54ac6ccae27fbef"
+      }
+    }
+  ],
+  "functions": ["lookup_vm"],
+  "proto_functions": {
+    "lookup_vm": {
+      "method": "openice.vm.v1.VMDirectory.Lookup",
+      "sha256": "5c5c917990c6ed25829f836fa65a91d0c0f8741fd0427f7fd54ac6ccae27fbef"
+    }
+  }
+}

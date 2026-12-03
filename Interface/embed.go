@@ -3,5 +3,5 @@ package contracts
 
 import "embed"
 
-//go:embed *.json
+//go:embed plugin.json
 var Files embed.FS

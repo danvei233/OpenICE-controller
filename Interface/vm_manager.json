@@ -1,0 +1,11 @@
+{
+  "name": "vm_manager",
+  "unique": true,
+  "description": "提供标准的虚拟机列表和电源操作接口。Echo 工作台提供一个模拟实现。",
+  "prefix": "/c/vm_manager",
+  "routes": [
+    { "method": "GET", "path": "/vms" },
+    { "method": "POST", "path": "/vms/:id/power" }
+  ],
+  "functions": ["list_vms", "power_vm"]
+}

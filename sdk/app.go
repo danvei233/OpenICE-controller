@@ -22,6 +22,13 @@ import (
 )
 
 type Manifest struct {
+	ProjectURL   string            `json:"project_url,omitempty"`
+	License      string            `json:"license,omitempty"`
+	Logo         string            `json:"logo,omitempty"`
+	ConfigSchema []ConfigField     `json:"config_schema,omitempty"`
+	Web          *WebPage          `json:"web,omitempty"`
+	WebPages     []WebPage         `json:"web_pages,omitempty"`
+	Sidebar      []SidebarEntry    `json:"sidebar,omitempty"`
 	Package      string            `json:"package"`
 	Name         string            `json:"name"`
 	Version      string            `json:"version"`
@@ -33,13 +40,17 @@ type Manifest struct {
 	Functions    []Function        `json:"functions"`
 }
 type Route struct {
-	Method string `json:"method"`
-	Path   string `json:"path"`
+	Docs   *EndpointDocs   `json:"docs,omitempty"`
+	Method string          `json:"method"`
+	Path   string          `json:"path"`
+	Proto  *ProtoSignature `json:"proto,omitempty"`
 }
 type Function struct {
-	Name   string `json:"name"`
-	Input  string `json:"input"`
-	Output string `json:"output"`
+	Docs   *EndpointDocs   `json:"docs,omitempty"`
+	Name   string          `json:"name"`
+	Input  string          `json:"input"`
+	Output string          `json:"output"`
+	Proto  *ProtoSignature `json:"proto,omitempty"`
 }
 type Request struct {
 	Method string      `json:"method"`
@@ -63,12 +74,18 @@ type App struct {
 	router       *gin.Engine
 	db           *gorm.DB
 	functions    map[string]Handler
+	protoFuncs   map[string]ProtoSignature
+	protoRoutes  map[string]ProtoSignature
 	registration sync.Mutex
 	sealed       bool
 }
 
 // Handle registers a Gin route during Setup.
 func (a *App) Handle(method, path string, fn gin.HandlerFunc) error {
+	return a.handle(method, path, fn, nil)
+}
+
+func (a *App) handle(method, path string, fn gin.HandlerFunc, signature *ProtoSignature) error {
 	a.registration.Lock()
 	defer a.registration.Unlock()
 	if a.sealed {
@@ -78,6 +95,12 @@ func (a *App) Handle(method, path string, fn gin.HandlerFunc) error {
 		return errors.New("route handler required")
 	}
 	a.router.Handle(method, path, fn)
+	if signature != nil {
+		if a.protoRoutes == nil {
+			a.protoRoutes = make(map[string]ProtoSignature)
+		}
+		a.protoRoutes[method+" "+path] = *signature
+	}
 	return nil
 }
 
@@ -86,6 +109,10 @@ func (a *App) DB() *gorm.DB { return a.db }
 
 // RegisterFunc registers a callable function and its manifest name during Setup.
 func (a *App) RegisterFunc(name string, fn Handler) error {
+	return a.registerFunc(name, fn, nil)
+}
+
+func (a *App) registerFunc(name string, fn Handler, signature *ProtoSignature) error {
 	a.registration.Lock()
 	defer a.registration.Unlock()
 	if a.sealed {
@@ -98,6 +125,12 @@ func (a *App) RegisterFunc(name string, fn Handler) error {
 		return fmt.Errorf("duplicate handler: %s", name)
 	}
 	a.functions[name] = fn
+	if signature != nil {
+		if a.protoFuncs == nil {
+			a.protoFuncs = make(map[string]ProtoSignature)
+		}
+		a.protoFuncs[name] = *signature
+	}
 	return nil
 }
 
@@ -201,13 +234,18 @@ func verify(a *App, m Manifest) error {
 	a.sealed = true
 	routes := map[Route]bool{}
 	for _, v := range m.Routes {
+		if err := verifyProto(v.Method+" "+v.Path, v.Proto, a.protoRoutes); err != nil {
+			return err
+		}
+		v.Docs = nil
+		v.Proto = nil
 		if routes[v] {
 			return fmt.Errorf("duplicate manifest route: %v", v)
 		}
 		routes[v] = true
 	}
 	for _, v := range a.router.Routes() {
-		k := Route{v.Method, v.Path}
+		k := Route{Method: v.Method, Path: v.Path}
 		if !routes[k] {
 			return fmt.Errorf("undeclared route: %s %s", k.Method, k.Path)
 		}
@@ -218,6 +256,9 @@ func verify(a *App, m Manifest) error {
 	}
 	fns := map[string]bool{}
 	for _, f := range m.Functions {
+		if err := verifyProto(f.Name, f.Proto, a.protoFuncs); err != nil {
+			return err
+		}
 		if fns[f.Name] {
 			return fmt.Errorf("duplicate manifest function: %s", f.Name)
 		}

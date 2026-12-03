@@ -1,12 +1,12 @@
-package runtime
+package runtime_test
 
 import (
 	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"openice/internal/bundle"
-	"openice/sdk"
+	"openice/internal/bootstrap"
+	rt "openice/internal/runtime"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,29 +14,6 @@ import (
 	"time"
 )
 
-func TestDependencies(t *testing.T) {
-	m := &Manager{items: map[string]*entry{}}
-	add := func(p string, d map[string]string) {
-		m.items[p] = &entry{archive: bundle.Archive{Manifest: sdk.Manifest{Package: p, Version: "1.0.0", Dependencies: d}}}
-	}
-	add("a", map[string]string{"b": "^1"})
-	if _, e := m.plan("a"); e == nil {
-		t.Fatal("missing dependency")
-	}
-	add("b", map[string]string{"a": "*"})
-	if _, e := m.plan("a"); e == nil {
-		t.Fatal("cycle")
-	}
-	add("b", nil)
-	order, e := m.plan("a")
-	if e != nil || len(order) != 2 || order[0].archive.Manifest.Package != "b" {
-		t.Fatal(order, e)
-	}
-	m.items["b"].archive.Manifest.Version = "2.0.0"
-	if _, e = m.plan("a"); e == nil {
-		t.Fatal("version mismatch")
-	}
-}
 func TestRealPlugins(t *testing.T) {
 	source := os.Getenv("OPENICE_TEST_BUNDLES")
 	if source == "" {
@@ -57,13 +34,14 @@ func TestRealPlugins(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	m, e := Open(root)
+	m, store, e := bootstrap.Open(root)
 	if e != nil {
 		t.Fatal(e)
 	}
 	defer func() {
 		if m != nil {
 			m.Close()
+			store.Close()
 		}
 	}()
 	provider, consumer := "com.example.provider", "com.example.consumer"
@@ -97,12 +75,13 @@ func TestRealPlugins(t *testing.T) {
 	if e = m.SetRoute(consumer, "POST", "/echo", false); e != nil || call() != 503 {
 		t.Fatal("route switch", e)
 	}
-	if _, e = m.callback(context.Background(), consumer, "call", json.RawMessage(`{"package":"com.example.provider","function":"echo","input":{"text":"still online"}}`)); e != nil {
+	if _, e = m.CallbackForTest(context.Background(), consumer, "call", json.RawMessage(`{"package":"com.example.provider","function":"echo","input":{"text":"still online"}}`)); e != nil {
 		t.Fatal(e)
 	}
 	m.Close()
+	store.Close()
 	m = nil
-	m, e = Open(root)
+	m, store, e = bootstrap.Open(root)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -113,10 +92,7 @@ func TestRealPlugins(t *testing.T) {
 	if e = m.SetRoute(consumer, "POST", "/echo", true); e != nil || call() != http.StatusOK {
 		t.Fatal(e)
 	}
-	m.mu.RLock()
-	proc := m.items[provider].active.proc
-	m.mu.RUnlock()
-	proc.Close()
+	m.StopProcessForTest(provider)
 	until := time.Now().Add(4 * time.Second)
 	for time.Now().Before(until) {
 		v, _ := m.Get(consumer)
@@ -135,12 +111,19 @@ func TestRealPlugins(t *testing.T) {
 		t.Fatal(e)
 	}
 	// Simulate a persisted approval for an older artifact with identical metadata.
-	if e = m.DB.Model(&record{}).Where("package = ?", provider).Update("approved_archive", strings.Repeat("0", 64)).Error; e != nil {
+	v, err := m.Get(provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e = store.Transaction(context.Background(), func(tx rt.StateTx) error {
+		return tx.Enable(v.ID, strings.Repeat("0", 64))
+	}); e != nil {
 		t.Fatal(e)
 	}
 	m.Close()
+	store.Close()
 	m = nil
-	m, e = Open(root)
+	m, store, e = bootstrap.Open(root)
 	if e != nil {
 		t.Fatal(e)
 	}

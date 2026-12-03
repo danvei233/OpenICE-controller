@@ -18,6 +18,7 @@ def run(binary, bundles):
     with tempfile.TemporaryDirectory(prefix="openice-smoke-") as tmp:
         home = pathlib.Path(tmp)
         shutil.copytree(bundles, home / "plugin")
+        shutil.copytree(pathlib.Path(__file__).resolve().parents[1] / "Interface", home / "Interface")
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
@@ -72,11 +73,76 @@ def run(binary, bundles):
             api("PUT",p+"/route",{"method":"POST","path":"/echo","enabled":False})
             assert not next(x for x in api("GET","/api/v1/routes") if x["path"]=="/p/com.example.consumer/echo")["available"]
             assert api("GET","/p/com.example.provider/info")["package"]=="com.example.provider"
+            if (bundles / "presentation.zip").is_file():
+                pkg = "com.example.presentation"
+                panel = "/api/v1/plugins/" + pkg
+                assert api("GET", panel)["license"] == "MIT License"
+                api("PUT", panel + "/state", {"enabled": True})
+                info = api("GET", panel)
+                if "vm_manager" in info["types"]:
+                    contract = next(x for x in api("GET", "/api/v1/contracts") if x["name"] == "vm_manager")
+                    assert contract["active_provider"] == pkg
+                    assert len(api("GET", "/c/vm_manager/vms")) == 6
+                    power_route = "/c/vm_manager/vms/:id/power"
+                    assert next(x for x in api("GET", "/api/v1/routes") if x["path"] == power_route)["contract"] == "vm_manager"
+                    vm_power = "/c/vm_manager/vms/backup-node/power"
+                    assert api("POST", vm_power, {"action":"start"})["ok"] is True
+                    assert any(vm["id"] == "backup-node" and vm["state"] == "running"
+                               for vm in api("GET", "/c/vm_manager/vms"))
+                    api("POST", vm_power, {"action":"shutdown"})
+                    assert request(origin + "/c/vm_manager/vms")[0] == 401
+                    denied = "/c/vm_manager/status"
+                    assert request(origin + denied, headers={"apikey": token("GET", denied)})[0] == 404
+                    editable = {k: v for k, v in contract.items() if k in
+                                ("name", "description", "prefix", "routes", "functions", "unique",
+                                 "proto_descriptor", "proto_functions")}
+                    contract_path = "/api/v1/contracts/vm_manager"
+                    vms = "/c/vm_manager/vms"
+                    api("PUT", contract_path, {**editable, "unique": False})
+                    assert request(origin + vms, headers={"apikey": token("GET", vms)})[0] == 404
+                    assert len(api("GET", "/p/" + pkg + "/vms")) == 6
+                    api("PUT", contract_path, {**editable, "unique": True})
+                    assert len(api("GET", vms)) == 6
+                    if "vm_lookup" in info["types"]:
+                        typed = next(x for x in api("GET", "/api/v1/contracts") if x["name"] == "vm_lookup")
+                        assert typed["active_provider"] == pkg and typed["proto_descriptor"] == "vm_lookup.pb"
+                        lookup = "/c/vm_lookup/vms/lookup"
+                        proto_input = {"vmId":"backup-node", "requestId":"18446744073709551615"}
+                        proto_output = api("POST", lookup, proto_input)
+                        assert proto_output == {**proto_input, "name":"BACKUP-NODE-01", "state":"off"}
+                        malformed = b'{"vmId":"backup-node","requestId":"18446744073709551616"}'
+                        assert request(origin + lookup, "POST", malformed, {
+                            "apikey": token("POST", lookup, malformed), "Content-Type":"application/json",
+                        })[0] == 400
+                assert api("GET", "/p/" + pkg + "/status")["limit"] == 12
+                api("PUT", panel + "/config", {"limit": 18, "mode": "compact"})
+                assert api("GET", "/p/" + pkg + "/status")["limit"] == 18
+                assert request(local + "/plugin-media/" + pkg + "/" + info["logo_digest"])[1].startswith(b"\x89PNG\r\n\x1a\n")
+                rev = info["web_revision"]
+                assets = local + "/plugin-ui/" + pkg + "/" + rev + "/_openice-pages/"
+                assert request(assets + "home/remoteEntry.js")[0] == 200
+                assert request(assets + "guide/_openice.html")[0] == 200
+                assert request(assets + "unknown/_openice.html")[0] == 404
+                def page_call(page, function, input):
+                    payload = json.dumps({"revision": rev, "page": page, "function": function, "input": input}).encode()
+                    return request(local + panel + "/web-call", "POST", payload,
+                                    {"Origin": local, "X-Openice-Session": proof, "Content-Type": "application/json"})
+                status, reply = page_call("home", "echo", {"text": "panel smoke"})
+                assert status == 200 and json.loads(reply) == {"text": "panel smoke"}, (status, reply)
+                if "lookup_vm" in {f["name"] for f in info["functions"]}:
+                    status, reply = page_call("home", "lookup_vm", proto_input)
+                    assert status == 200 and json.loads(reply) == proto_output, (status, reply)
+                assert page_call("guide", "echo", {})[0] >= 400
+                power = {"id": "backup-node", "action": "start"}
+                assert page_call("home", "power_vm", power)[0] >= 400
+                status, reply = page_call("guide", "power_vm", power)
+                assert status == 200 and any(vm["id"] == "backup-node" and vm["state"] == "running"
+                                             for vm in json.loads(reply)), (status, reply)
             api("POST","/api/v1/shutdown")
             assert proc.wait(timeout=8)==0
             with contextlib.closing(sqlite3.connect(home/"data/db/com.example.consumer/main.sqlite")) as db:
                 assert db.execute("select count(*) from echo_records").fetchone()[0] == 1
-            print(f"PASS: {binary.name} | native plugins, session proof, replay rejection, SQLite, route switch, shutdown")
+            print(f"PASS: {binary.name} | native plugins, session proof, replay rejection, SQLite, route switch, contract forwarding, plugin pages, shutdown")
         finally:
             if proc.poll() is None:
                 proc.kill()

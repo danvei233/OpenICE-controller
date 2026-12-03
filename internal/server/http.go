@@ -12,6 +12,8 @@ import (
 	"net"
 	"net/http"
 	"openice/internal/auth"
+	"openice/internal/bundle"
+	"openice/internal/domain/plugin"
 	rt "openice/internal/runtime"
 	"runtime"
 	"strings"
@@ -52,6 +54,17 @@ func problem(c *gin.Context, status int, e any) {
 }
 func result(c *gin.Context, v any, e error) {
 	if e != nil {
+		var conflict *plugin.ContractConflict
+		if errors.As(e, &conflict) {
+			c.JSON(409, gin.H{
+				"error":     fmt.Sprintf("契约 %s 已由 %s 占用，请先停用该插件。", conflict.Contract, conflict.Owner),
+				"code":      "contract_conflict",
+				"contract":  conflict.Contract,
+				"owner":     conflict.Owner,
+				"candidate": conflict.Candidate,
+			})
+			return
+		}
 		n := 409
 		if errors.Is(e, rt.ErrMissing) {
 			n = 404
@@ -122,6 +135,7 @@ func (s *Server) Engine(local bool, assets fs.FS) *gin.Engine {
 			http.SetCookie(c.Writer, &http.Cookie{Name: gate.cookie + "_" + proof[:12], Value: session, Path: "/api/v1", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 43200})
 			c.JSON(200, gin.H{"ok": true, "proof": proof})
 		})
+		s.presentationMedia(g)
 		fileServer := http.FileServer(http.FS(assets))
 		g.NoRoute(func(c *gin.Context) {
 			if c.Request.Method != "GET" || strings.HasPrefix(c.Request.URL.Path, "/api/") {
@@ -167,6 +181,9 @@ func (s *Server) Engine(local bool, assets fs.FS) *gin.Engine {
 			r.URL.RawPath = ""
 			s.Manager.Serve(c.Param("pkg"), c.Writer, r)
 		})
+		g.Any("/c/*path", func(c *gin.Context) {
+			s.Manager.ServeContract(c.Writer, c.Request)
+		})
 	}
 	api := g.Group("/api/v1")
 	if local {
@@ -193,33 +210,31 @@ func (s *Server) Engine(local bool, assets fs.FS) *gin.Engine {
 		})
 	}
 	m := s.Manager
+	s.presentationAPI(api, local)
 	api.GET("/status", func(c *gin.Context) {
 		c.JSON(200, gin.H{"debug": s.Debug, "platform": runtime.GOOS + "/" + runtime.GOARCH, "version": rt.CoreManifest.Version})
 	})
 	api.GET("/plugins", func(c *gin.Context) { c.JSON(200, m.Catalog()) })
+	api.GET("/contracts", func(c *gin.Context) { c.JSON(200, m.Contracts()) })
+	api.PUT("/contracts/:name", func(c *gin.Context) {
+		var contract bundle.Contract
+		if err := c.ShouldBindJSON(&contract); err != nil {
+			problem(c, 400, err)
+			return
+		}
+		if contract.Name != "" && contract.Name != c.Param("name") {
+			problem(c, 400, "contract name differs from path")
+			return
+		}
+		contract.Name = c.Param("name")
+		result(c, gin.H{"ok": true}, m.SetContract(contract))
+	})
+	api.DELETE("/contracts/:name", func(c *gin.Context) {
+		result(c, gin.H{"ok": true}, m.DeleteContract(c.Param("name")))
+	})
 	api.GET("/plugins/:pkg", func(c *gin.Context) { o, e := m.Get(c.Param("pkg")); result(c, o, e) })
-	api.GET("/routes", func(c *gin.Context) {
-		out := []gin.H{}
-		for _, p := range m.Catalog() {
-			for _, r := range p.Routes {
-				path := "/p/" + p.Package + r.Path
-				if p.ID == 0 && strings.HasPrefix(r.Path, "/api/") {
-					path = r.Path
-				}
-				out = append(out, gin.H{"package": p.Package, "method": r.Method, "path": path, "enabled": r.Enabled, "available": p.Status == "running" && r.Enabled})
-			}
-		}
-		c.JSON(200, out)
-	})
-	api.GET("/functions", func(c *gin.Context) {
-		out := []gin.H{}
-		for _, p := range m.Catalog() {
-			for _, fn := range p.Functions {
-				out = append(out, gin.H{"package": p.Package, "name": fn.Name, "input": fn.Input, "output": fn.Output, "available": p.Status == "running"})
-			}
-		}
-		c.JSON(200, out)
-	})
+	api.GET("/routes", func(c *gin.Context) { c.JSON(200, m.Routes()) })
+	api.GET("/functions", func(c *gin.Context) { c.JSON(200, m.Functions()) })
 	api.PUT("/plugins/:pkg/state", func(c *gin.Context) {
 		var q struct {
 			Enabled *bool `json:"enabled" binding:"required"`
@@ -255,6 +270,11 @@ func (s *Server) Engine(local bool, assets fs.FS) *gin.Engine {
 		b, e := io.ReadAll(io.LimitReader(c.Request.Body, 65537))
 		if e == nil {
 			e = m.SetConfig(c.Param("pkg"), b)
+		}
+		var issue *rt.ConfigError
+		if errors.As(e, &issue) {
+			invalidConfig(c, issue)
+			return
 		}
 		result(c, gin.H{"ok": true}, e)
 	})

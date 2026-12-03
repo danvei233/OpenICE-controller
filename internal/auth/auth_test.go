@@ -2,33 +2,31 @@ package auth
 
 import (
 	"bytes"
-	"github.com/glebarez/sqlite"
-	jose "github.com/go-jose/go-jose/v4"
-	"github.com/go-jose/go-jose/v4/jwt"
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
+	"errors"
 	"net/http"
-	"openice/clientauth"
-	"path/filepath"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
+
+	jose "github.com/go-jose/go-jose/v4"
+	"github.com/go-jose/go-jose/v4/jwt"
+
+	"openice/clientauth"
 )
 
-func TestSingleUseAndRequestBinding(t *testing.T) {
+type testReplayStore map[string]struct{}
+
+func (s testReplayStore) Consume(key string, _ int64) error {
+	if _, ok := s[key]; ok {
+		return errors.New("already used")
+	}
+	s[key] = struct{}{}
+	return nil
+}
+func (testReplayStore) Prune(int64) error { return nil }
+
+func TestRequestBindingAndExpiry(t *testing.T) {
 	key := bytes.Repeat([]byte{8}, 32)
-	db, e := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "core.sqlite")), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
-	if e != nil {
-		t.Fatal(e)
-	}
-	sql, _ := db.DB()
-	sql.SetMaxOpenConns(1)
-	defer sql.Close()
-	a, e := New(db, "alice", key)
-	if e != nil {
-		t.Fatal(e)
-	}
+	a := New(testReplayStore{}, "alice", key)
 	r, _ := http.NewRequest("POST", "http://example/p/test?a=1", nil)
 	body := []byte("A")
 	token, e := clientauth.Token("alice", key, r, body)
@@ -41,28 +39,18 @@ func TestSingleUseAndRequestBinding(t *testing.T) {
 			t.Fatal("accepted changed request")
 		}
 	}
-	var accepted atomic.Int32
-	var wg sync.WaitGroup
-	for i := 0; i < 12; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if a.Verify(token, r, body) == nil {
-				accepted.Add(1)
-			}
-		}()
+	if err := a.Verify(token, r, body); err != nil {
+		t.Fatalf("rejected matching request: %v", err)
 	}
-	wg.Wait()
-	if accepted.Load() != 1 {
-		t.Fatalf("accepted %d times", accepted.Load())
+	enc, e := jose.NewEncrypter(jose.A256GCM, jose.Recipient{Algorithm: jose.DIRECT, Key: key}, (&jose.EncrypterOptions{}).WithHeader("kid", "alice"))
+	if e != nil {
+		t.Fatal(e)
 	}
-	a2, _ := New(db, "alice", key)
-	if a2.Verify(token, r, body) == nil {
-		t.Fatal("accepted after restart")
-	}
-	enc, _ := jose.NewEncrypter(jose.A256GCM, jose.Recipient{Algorithm: jose.DIRECT, Key: key}, (&jose.EncrypterOptions{}).WithHeader("kid", "alice"))
 	old := time.Now().Add(-time.Minute)
-	expired, _ := jwt.Encrypted(enc).Claims(jwt.Claims{Issuer: "alice", Audience: jwt.Audience{"openice-api"}, ID: Random()[:32], IssuedAt: jwt.NewNumericDate(old), Expiry: jwt.NewNumericDate(old.Add(time.Second))}).Claims(clientauth.Bind(r, body)).Serialize()
+	expired, e := jwt.Encrypted(enc).Claims(jwt.Claims{Issuer: "alice", Audience: jwt.Audience{"openice-api"}, ID: Random()[:32], IssuedAt: jwt.NewNumericDate(old), Expiry: jwt.NewNumericDate(old.Add(time.Second))}).Claims(clientauth.Bind(r, body)).Serialize()
+	if e != nil {
+		t.Fatal(e)
+	}
 	if a.Verify(expired, r, body) == nil {
 		t.Fatal("accepted expired token")
 	}

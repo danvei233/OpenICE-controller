@@ -40,9 +40,15 @@ type Archive struct {
 	Platform string
 }
 type Contract struct {
-	Name      string
-	Routes    []sdk.Route
-	Functions []string
+	Name        string                         `json:"name"`
+	Description string                         `json:"description,omitempty"`
+	Prefix      string                         `json:"prefix,omitempty"`
+	Exclusive   *bool                          `json:"unique,omitempty"`
+	Routes      []sdk.Route                    `json:"routes"`
+	Functions   []string                       `json:"functions"`
+	Descriptor  string                         `json:"proto_descriptor,omitempty"`
+	ProtoFuncs  map[string]*sdk.ProtoSignature `json:"proto_functions,omitempty"`
+	methods     protoMethods
 }
 type Contracts map[string]Contract
 
@@ -65,11 +71,17 @@ func LoadContracts(dir string) (Contracts, error) {
 			if e = json.Unmarshal(b, &c); e != nil {
 				return e
 			}
-			if !ident.MatchString(c.Name) || en.Name() != c.Name+".json" {
+			if en.Name() != c.Name+".json" {
 				return fmt.Errorf("invalid contract %s", en.Name())
 			}
-			if custom && c.Name == "plugin" {
+			if custom && c.Name == BaseContract {
 				continue
+			}
+			if e := c.LoadProto(dir); e != nil {
+				return fmt.Errorf("invalid contract %s: %w", en.Name(), e)
+			}
+			if e := ValidateContract(c, out); e != nil {
+				return fmt.Errorf("invalid contract %s: %w", en.Name(), e)
 			}
 			out[c.Name] = c
 		}
@@ -88,13 +100,19 @@ func LoadContracts(dir string) (Contracts, error) {
 	return out, nil
 }
 func Validate(m sdk.Manifest, cs Contracts) error {
+	if err := checkPresentation(m); err != nil {
+		return err
+	}
 	if !pkgRE.MatchString(m.Package) || len(m.Package) > 128 || !filepath.IsLocal(m.Package) {
 		return errors.New("invalid reverse-domain package")
 	}
-	for _, s := range []string{m.Name, m.Author, m.Description} {
+	for _, s := range []string{m.Name, m.Author} {
 		if e := check.Var(s, "required,max=2048"); e != nil {
 			return e
 		}
+	}
+	if e := check.Var(m.Description, "required,max=16384"); e != nil {
+		return e
 	}
 	if _, e := semver.StrictNewVersion(m.Version); e != nil {
 		return e
@@ -107,19 +125,11 @@ func Validate(m sdk.Manifest, cs Contracts) error {
 			return e
 		}
 	}
-	methods := map[string]bool{"GET": true, "PUT": true, "POST": true, "DELETE": true, "PATCH": true, "HEAD": true, "OPTIONS": true}
-	r := map[string]bool{}
-	f := map[string]bool{}
-	for _, x := range m.Routes {
-		k := x.Method + " " + x.Path
-		if r[k] || !methods[x.Method] || !strings.HasPrefix(x.Path, "/") || path.Clean(x.Path) != x.Path || strings.ContainsAny(x.Path, "?#\\%\r\n") {
-			return fmt.Errorf("invalid or duplicate route %s", k)
-		}
-		r[k] = true
-	}
-	if err := checkRouteTree(m.Routes); err != nil {
+	r, err := validateRoutes(m.Routes)
+	if err != nil {
 		return err
 	}
+	f := map[string]bool{}
 	for _, x := range m.Functions {
 		if !ident.MatchString(x.Name) || f[x.Name] {
 			return fmt.Errorf("invalid or duplicate function %s", x.Name)
@@ -144,10 +154,22 @@ func Validate(m sdk.Manifest, cs Contracts) error {
 			}
 		}
 	}
-	if !seen["plugin"] {
+	if !seen[BaseContract] {
 		return errors.New("plugin type is required")
 	}
-	return nil
+	return validateProtoBindings(m, cs)
+}
+func validateRoutes(routes []sdk.Route) (map[string]bool, error) {
+	methods := map[string]bool{"GET": true, "PUT": true, "POST": true, "DELETE": true, "PATCH": true, "HEAD": true, "OPTIONS": true}
+	seen := make(map[string]bool, len(routes))
+	for _, r := range routes {
+		key := r.Method + " " + r.Path
+		if seen[key] || !methods[r.Method] || !strings.HasPrefix(r.Path, "/") || path.Clean(r.Path) != r.Path || strings.ContainsAny(r.Path, "?#\\%\r\n") {
+			return nil, fmt.Errorf("invalid or duplicate route %s", key)
+		}
+		seen[key] = true
+	}
+	return seen, checkRouteTree(routes)
 }
 func checkRouteTree(routes []sdk.Route) (err error) {
 	defer func() {
@@ -178,8 +200,8 @@ func Target() string {
 // no archive comment, preamble, trailing bytes, padding or directory members.
 var imageName = regexp.MustCompile(`^bin/(linux_(amd64|arm64|x86)/plugin|windows_(amd64|arm64|x86)/plugin\.exe)$`)
 
-const maxMembers = 7
-const maxName = 96
+const maxMembers = 136
+const maxName = 259
 const maxExtra = 512
 const maxComment = 256
 const maxDirectory = maxMembers * (46 + maxName + maxExtra + maxComment)
@@ -271,6 +293,7 @@ func checkedReader(file *os.File, size int64) (*zip.Reader, error) {
 	var spans []span
 	b := dir[:cdSize]
 	names := map[string]bool{}
+	images := 0
 	for len(b) > 0 {
 		if len(spans) >= count || len(b) < 46 || le.Uint32(b) != 0x02014b50 {
 			return nil, errLayout
@@ -285,7 +308,10 @@ func checkedReader(file *os.File, size int64) (*zip.Reader, error) {
 			return nil, errLayout
 		}
 		name := string(b[46 : 46+nl])
-		if names[name] || (name != "manifest.json" && !imageName.MatchString(name)) || sz == 0 || (name == "manifest.json" && sz > 65536) {
+		if imageName.MatchString(name) {
+			images++
+		}
+		if names[name] || !validEntryName(name) || sz == 0 || (name == "manifest.json" && sz > 65536) {
 			return nil, errLayout
 		}
 		names[name] = true
@@ -345,7 +371,7 @@ func checkedReader(file *os.File, size int64) (*zip.Reader, error) {
 		spans = append(spans, span{off, dataEnd})
 		b = b[next:]
 	}
-	if len(spans) != count || !names["manifest.json"] {
+	if len(spans) != count || !names["manifest.json"] || images == 0 {
 		return nil, errLayout
 	}
 	sort.Slice(spans, func(i, j int) bool { return spans[i].start < spans[j].start })
@@ -393,6 +419,9 @@ func inspect(z *zip.Reader, cs Contracts) (sdk.Manifest, map[string]*zip.File, e
 		return m, nil, e
 	}
 	if e = Validate(m, cs); e != nil {
+		return m, nil, e
+	}
+	if e = presentationEntries(m, files); e != nil {
 		return m, nil, e
 	}
 	return m, files, nil

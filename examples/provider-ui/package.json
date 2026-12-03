@@ -1,0 +1,1 @@
+{"name":"openice-provider-ui","private":true,"type":"module","scripts":{"build":"vite build"},"devDependencies":{"@originjs/vite-plugin-federation":"^1.4.1","vite":"^7.3.8"}}

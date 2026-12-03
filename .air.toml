@@ -1,15 +1,12 @@
 root = "."
 tmp_dir = "tmp"
 [build]
-cmd = "go build -tags headless -o ./tmp/openice ./cmd/openice"
-bin = "./tmp/openice"
+cmd = "go build -tags headless -o ./tmp/openice-dev.exe ./cmd/openice"
+bin = "./tmp/openice-dev.exe"
 args_bin = ["serve", "--home", ".", "--debug"]
-include_ext = ["go", "json"]
-exclude_dir = ["tmp", "web", "plugin", "data", "release", ".git"]
+include_ext = ["go", "json", "air"]
+exclude_dir = ["tmp", "web", "examples/provider-ui", "plugin", "data", "release", ".git"]
 delay = 500
 stop_on_error = true
 send_interrupt = true
 kill_delay = "1s"
-[build.windows]
-cmd = "go build -tags headless -o ./tmp/openice.exe ./cmd/openice"
-bin = "./tmp/openice.exe"

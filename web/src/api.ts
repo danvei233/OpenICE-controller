@@ -1,12 +1,18 @@
-export type Route = { method: string; path: string; enabled: boolean };
-export type Plugin = { id: string | number; package: string; name: string; version: string; author: string; description: string; types: string[]; dependencies: Record<string, string>; routes: Route[]; functions: {name: string; input: unknown; output: unknown}[]; status: string; error?: string; enabled: boolean };
+import type { EndpointDocs,ConfigField,SidebarEntry,WebPage } from "./model";
+export type Route = { method: string; path: string; enabled: boolean; docs?:EndpointDocs };
+export type Plugin = { id: string | number; package: string; name: string; version: string; author: string; description: string; types: string[]; dependencies: Record<string, string>; routes: Route[]; functions: {name: string; input: unknown; output: unknown; docs?:EndpointDocs}[]; status: string; error?: string; enabled: boolean; project_url?:string; license?:string; logo_digest?:string; config_schema?:ConfigField[]; web?:WebPage; web_pages?:WebPage[]; sidebar?:SidebarEntry[]; web_revision?:string };
+export const pluginPages = (plugin: Plugin): WebPage[] => plugin.web_pages ?? (plugin.web ? [plugin.web] : []);
 export type Log = {time: string; package: string; level: string; message: string};
-export type Host = {debug: boolean; platform: string};
+export type Host = {debug: boolean; platform: string; version?: string};
 const proofKey = "openice.session.v1";
 function sessionHeaders(): Record<string,string> {
   const proof=sessionStorage.getItem(proofKey);
   if(!proof) throw new Error("请从 OPENICE 启动器打开此工作区");
   return {"X-Openice-Session":proof};
+}
+
+export class APIError extends Error {
+  constructor(message:string, public readonly field?:string, public readonly reason?:string){super(message);}
 }
 
 export async function request<T>(path: string, method = "GET", data?: unknown): Promise<T> {
@@ -21,15 +27,15 @@ export async function request<T>(path: string, method = "GET", data?: unknown): 
     if (!response.ok) throw new Error("请求失败（HTTP " + response.status + "）");
     throw new Error("服务返回了无效的 JSON");
   }
-  if (!response.ok) throw new Error(value?.error || "请求失败（HTTP " + response.status + "）");
+  if (!response.ok) throw new APIError(value?.error || "请求失败（HTTP " + response.status + "）",value?.field,value?.reason);
   return value;
 }
 
 export const api = <T>(path: string, method = "GET", value?: unknown) => request<T>("/api/v1/" + path, method, value);
 export const pluginPath = (p: Plugin, endpoint: string) => "plugins/" + encodeURIComponent(p.package) + "/" + endpoint;
 export const errText = (e: unknown) => e instanceof Error ? e.message : String(e);
-export function running(p: Plugin) { return /^(running|active|ready|started|online|loaded)$/i.test(p.status); }
-export function stateLabel(p: Plugin) {
+export function running(p: Pick<Plugin, "status">) { return /^(running|active|ready|started|online|loaded)$/i.test(p.status); }
+export function stateLabel(p: Pick<Plugin, "status" | "enabled" | "error">) {
   if (p.status === "blocked") return "等待依赖";
   if (p.error || /^(failed|error|crashed)$/i.test(p.status)) return "故障";
   if (running(p)) return "运行中";

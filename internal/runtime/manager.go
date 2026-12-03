@@ -5,18 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/Masterminds/semver/v3"
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 	"io"
 	"net/http"
 	"openice/internal/bundle"
-	"openice/internal/sandbox"
+	"openice/internal/domain/plugin"
 	"openice/sdk"
-	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -25,21 +21,16 @@ import (
 
 const Core = "core"
 
-var ErrMissing = errors.New("plugin not found")
+var ErrMissing = plugin.ErrMissing
 
-type record struct {
-	ID              uint
-	Package         string `gorm:"uniqueIndex"`
-	Enabled         bool
-	Config          string
-	Switches        string
-	ApprovedArchive string
-}
 type routeView struct {
 	sdk.Route
 	Enabled bool `json:"enabled"`
 }
 type View struct {
+	LogoDigest  string `json:"logo_digest,omitempty"`
+	WebRevision string `json:"web_revision,omitempty"`
+	Pinned      bool   `json:"pinned"`
 	sdk.Manifest
 	ID      uint        `json:"id"`
 	Status  string      `json:"status"`
@@ -48,67 +39,74 @@ type View struct {
 	Routes  []routeView `json:"routes"`
 }
 type active struct {
-	proc          *sandbox.Process
-	peer          sdk.Peer
+	proc          Process
 	router        *gin.Engine
 	archiveDigest string
+	web           map[string][]byte
 }
 type entry struct {
+	bundledLogo    string
 	archive        bundle.Archive
-	record         record
+	record         Record
 	off            map[string]bool
 	active         *active
 	status, reason string
 }
 type Manager struct {
-	Root   string
-	DB     *gorm.DB
-	Log    *Log
-	cs     bundle.Contracts
-	mu     sync.RWMutex
-	op     sync.Mutex
-	items  map[string]*entry
-	ctx    context.Context
-	cancel context.CancelFunc
+	Root     string
+	store    Store
+	launcher Launcher
+	logos    LogoStore
+	Log      *Log
+	cs       bundle.Contracts
+	mu       sync.RWMutex
+	op       sync.Mutex
+	items    map[string]*entry
+	ctx      context.Context
+	cancel   context.CancelFunc
 }
 
-var CoreManifest = sdk.Manifest{Package: Core, Name: "OPENICE", Version: "1.0.0", Author: "OPENICE", Description: "插件运行时与管理 API", Types: []string{"plugin"}, Dependencies: map[string]string{}, Functions: []sdk.Function{{Name: "info", Input: "{}", Output: "Manifest"}}, Routes: []sdk.Route{{Method: "GET", Path: "/info"}, {Method: "GET", Path: "/api/v1/status"}, {Method: "GET", Path: "/api/v1/plugins"}, {Method: "GET", Path: "/api/v1/plugins/:pkg"}, {Method: "PUT", Path: "/api/v1/plugins/:pkg/state"}, {Method: "PUT", Path: "/api/v1/plugins/:pkg/route"}, {Method: "GET", Path: "/api/v1/plugins/:pkg/config"}, {Method: "PUT", Path: "/api/v1/plugins/:pkg/config"}, {Method: "GET", Path: "/api/v1/routes"}, {Method: "GET", Path: "/api/v1/functions"}, {Method: "GET", Path: "/api/v1/logs"}, {Method: "GET", Path: "/api/v1/events"}, {Method: "POST", Path: "/api/v1/command"}, {Method: "POST", Path: "/api/v1/rescan"}, {Method: "POST", Path: "/api/v1/shutdown"}}}
+var CoreManifest = sdk.Manifest{
+	Package: Core, Name: "OPENICE", Version: "1.0.0", Author: "OPENICE",
+	Description: "插件运行时与管理 API", Types: []string{"plugin"}, Dependencies: map[string]string{},
+	Functions: []sdk.Function{{Name: "info", Input: "{}", Output: "Manifest"}},
+	Routes: []sdk.Route{
+		{Method: "GET", Path: "/info"},
+		{Method: "GET", Path: "/api/v1/status"},
+		{Method: "GET", Path: "/api/v1/plugins"},
+		{Method: "GET", Path: "/api/v1/contracts"},
+		{Method: "PUT", Path: "/api/v1/contracts/:name"},
+		{Method: "DELETE", Path: "/api/v1/contracts/:name"},
+		{Method: "GET", Path: "/api/v1/plugins/:pkg"},
+		{Method: "PUT", Path: "/api/v1/plugins/:pkg/state"},
+		{Method: "PUT", Path: "/api/v1/plugins/:pkg/route"},
+		{Method: "GET", Path: "/api/v1/plugins/:pkg/config"},
+		{Method: "PUT", Path: "/api/v1/plugins/:pkg/config"},
+		{Method: "PUT", Path: "/api/v1/plugins/:pkg/logo"},
+		{Method: "GET", Path: "/api/v1/plugins/:pkg/logo/:digest"},
+		{Method: "GET", Path: "/api/v1/routes"},
+		{Method: "GET", Path: "/api/v1/functions"},
+		{Method: "GET", Path: "/api/v1/logs"},
+		{Method: "GET", Path: "/api/v1/events"},
+		{Method: "POST", Path: "/api/v1/command"},
+		{Method: "POST", Path: "/api/v1/rescan"},
+		{Method: "POST", Path: "/api/v1/shutdown"},
+	},
+}
 
-func Open(root string) (*Manager, error) {
-	root, e := filepath.Abs(root)
-	if e != nil {
-		return nil, e
-	}
-	for _, p := range []string{"data/db/core", "plugin", "data/cache", "data/log"} {
-		if e = os.MkdirAll(filepath.Join(root, p), 0700); e != nil {
-			return nil, e
-		}
-	}
-	c, e := bundle.LoadContracts(filepath.Join(root, "Interface"))
-	if e != nil {
-		return nil, e
-	}
-	db, e := gorm.Open(sqlite.Open(filepath.ToSlash(filepath.Join(root, "data/db/core/main.sqlite"))+"?_pragma=busy_timeout(5000)"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
-	if e != nil {
-		return nil, e
-	}
-	sq, e := db.DB()
-	if e != nil {
-		return nil, e
-	}
-	sq.SetMaxOpenConns(1)
-	if e = db.AutoMigrate(&record{}); e != nil {
-		sq.Close()
-		return nil, e
-	}
+func New(root string, contracts bundle.Contracts, store Store, launcher Launcher, log *Log, logos ...LogoStore) *Manager {
 	ctx, cancel := context.WithCancel(context.Background())
-	m := &Manager{Root: root, cs: c, DB: db, Log: NewLog(filepath.Join(root, "data/log")), ctx: ctx, cancel: cancel, items: map[string]*entry{Core: {archive: bundle.Archive{Manifest: CoreManifest}, record: record{Enabled: true, Config: "{}"}, off: map[string]bool{}, status: "running"}}}
-	if e = m.Scan(); e != nil {
-		sq.Close()
-		cancel()
-		return nil, e
+	var cache LogoStore
+	if len(logos) > 0 {
+		cache = logos[0]
 	}
-	return m, nil
+	return &Manager{
+		logos: cache,
+		Root:  root, cs: contracts, store: store, launcher: launcher, Log: log,
+		ctx: ctx, cancel: cancel, items: map[string]*entry{
+			Core: {archive: bundle.Archive{Manifest: CoreManifest}, record: Record{Enabled: true, Config: "{}"}, off: map[string]bool{}, status: "running"},
+		},
+	}
 }
 func (m *Manager) Scan() error {
 	m.op.Lock()
@@ -122,6 +120,7 @@ func (m *Manager) Scan() error {
 	}
 	found := map[string]bundle.Archive{}
 	dups := map[string]bool{}
+	logoKeys := map[string]string{}
 	for _, f := range files {
 		if e = m.ctx.Err(); e != nil {
 			return e
@@ -134,6 +133,15 @@ func (m *Manager) Scan() error {
 		p := a.Manifest.Package
 		if _, ok := found[p]; ok {
 			dups[p] = true
+		}
+		if m.logos != nil && a.Manifest.Logo != "" && a.Manifest.Logo != "runtime" {
+			b, err := a.BundledLogo()
+			if err == nil {
+				logoKeys[p], err = m.logos.Put(b)
+			}
+			if err != nil {
+				m.Log.Write(Core, "warn", p+" logo: "+err.Error())
+			}
 		}
 		found[p] = a
 	}
@@ -151,15 +159,15 @@ func (m *Manager) Scan() error {
 		if v != nil && v.active != nil {
 			continue
 		}
-		var r record
-		if e = m.DB.Where("package = ?", p).Attrs(record{Package: p, Config: "{}", Switches: "{}"}).FirstOrCreate(&r).Error; e != nil {
+		r, e := m.store.LoadOrCreate(m.ctx, Record{Package: p, Config: "{}", Switches: "{}"})
+		if e != nil {
 			return e
 		}
 		off := map[string]bool{}
 		if e = json.Unmarshal([]byte(r.Switches), &off); e != nil {
 			return e
 		}
-		v = &entry{archive: a, record: r, off: off, status: "disabled"}
+		v = &entry{archive: a, record: r, off: off, status: "disabled", bundledLogo: logoKeys[p]}
 		if dups[p] {
 			v.status = "invalid"
 			v.reason = "multiple bundles declare " + p
@@ -169,7 +177,10 @@ func (m *Manager) Scan() error {
 	return nil
 }
 func view(v *entry) View {
-	o := View{Manifest: v.archive.Manifest, ID: v.record.ID, Status: v.status, Error: v.reason, Enabled: v.record.Enabled, Routes: []routeView{}}
+	o := View{Pinned: v.record.Pinned, LogoDigest: v.logoKey(), Manifest: v.archive.Manifest, ID: v.record.ID, Status: v.status, Error: v.reason, Enabled: v.record.Enabled, Routes: []routeView{}}
+	if v.active != nil && v.record.Enabled && len(v.active.web) > 0 {
+		o.WebRevision = v.active.archiveDigest
+	}
 	for _, r := range v.archive.Manifest.Routes {
 		o.Routes = append(o.Routes, routeView{r, !v.off[r.Method+" "+r.Path]})
 	}
@@ -178,6 +189,10 @@ func view(v *entry) View {
 func (m *Manager) Catalog() []View {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	return m.catalogLocked()
+}
+
+func (m *Manager) catalogLocked() []View {
 	out := make([]View, 0, len(m.items))
 	for _, v := range m.items {
 		out = append(out, view(v))
@@ -193,53 +208,39 @@ func (m *Manager) Get(p string) (View, error) {
 	}
 	return View{}, ErrMissing
 }
-func (m *Manager) plan(p string) ([]*entry, error) {
-	seen := map[string]int{}
-	var order []*entry
-	var visit func(string) error
-	visit = func(p string) error {
-		if seen[p] == 1 {
-			return fmt.Errorf("dependency cycle at %s", p)
-		}
-		if seen[p] == 2 {
-			return nil
-		}
-		v := m.items[p]
-		if v == nil {
-			return fmt.Errorf("%s: %w", p, ErrMissing)
+func (m *Manager) plan(p string, restore bool) ([]*entry, error) {
+	graph := make(map[string]plugin.Node, len(m.items))
+	var running, enabled []string
+	for name, v := range m.items {
+		n := plugin.Node{Version: v.archive.Manifest.Version, Dependencies: v.archive.Manifest.Dependencies, Running: v.active != nil || name == Core}
+		for _, kind := range v.archive.Manifest.Types {
+			if contract, ok := m.cs[kind]; ok && contract.Unique() {
+				n.Contracts = append(n.Contracts, kind)
+			}
 		}
 		if v.status == "invalid" {
-			return errors.New(v.reason)
+			n.InvalidReason = v.reason
+		} else if n.Running {
+			running = append(running, name)
+		} else if v.record.Enabled && !restore {
+			enabled = append(enabled, name)
 		}
-		if v.active != nil || p == Core {
-			return nil
-		}
-		seen[p] = 1
-		keys := []string{}
-		for d := range v.archive.Manifest.Dependencies {
-			keys = append(keys, d)
-		}
-		sort.Strings(keys)
-		for _, d := range keys {
-			dep := m.items[d]
-			if dep == nil {
-				return fmt.Errorf("missing dependency: %s", d)
-			}
-			c, e := semver.NewConstraint(v.archive.Manifest.Dependencies[d])
-			ver, ee := semver.StrictNewVersion(dep.archive.Manifest.Version)
-			if e != nil || ee != nil || !c.Check(ver) {
-				return fmt.Errorf("%s: incompatible dependency %s", p, d)
-			}
-			if e = visit(d); e != nil {
-				return e
-			}
-		}
-		seen[p] = 2
-		order = append(order, v)
-		return nil
+		graph[name] = n
 	}
-	e := visit(p)
-	return order, e
+	names, err := plugin.StartOrder(p, graph)
+	if err != nil {
+		return nil, err
+	}
+	sort.Strings(running)
+	sort.Slice(enabled, func(i, j int) bool { return m.items[enabled[i]].record.ID < m.items[enabled[j]].record.ID })
+	if err := plugin.CheckExclusive(names, append(running, enabled...), graph); err != nil {
+		return nil, err
+	}
+	order := make([]*entry, 0, len(names))
+	for _, name := range names {
+		order = append(order, m.items[name])
+	}
+	return order, nil
 }
 func canonical(m sdk.Manifest) string {
 	m.Routes = append([]sdk.Route{}, m.Routes...)
@@ -267,9 +268,16 @@ func (m *Manager) enable(p string, restore bool) error {
 		m.mu.RUnlock()
 		return e
 	}
-	order, e := m.plan(p)
+	order, e := m.plan(p, restore)
 	m.mu.RUnlock()
 	if e != nil {
+		var conflict *plugin.ContractConflict
+		if errors.As(e, &conflict) {
+			if restore {
+				m.blockRestore(p, conflict)
+			}
+			return e
+		}
 		m.fail(p, e)
 		return e
 	}
@@ -291,9 +299,9 @@ func (m *Manager) enable(p string, restore bool) error {
 		}
 		started = append(started, v)
 	}
-	e = m.DB.WithContext(m.ctx).Transaction(func(tx *gorm.DB) error {
+	e = m.store.Transaction(m.ctx, func(tx StateTx) error {
 		for _, v := range started {
-			if e := tx.Model(&record{}).Where("id = ?", v.record.ID).Updates(map[string]any{"enabled": true, "approved_archive": v.active.archiveDigest}).Error; e != nil {
+			if e := tx.Enable(v.record.ID, v.active.archiveDigest); e != nil {
 				return e
 			}
 		}
@@ -339,53 +347,65 @@ func (m *Manager) start(v *entry, restore bool) (err error) {
 	if err != nil {
 		return err
 	}
-	bin, digest, e := v.archive.Extract(filepath.Join(m.Root, "data/cache"), m.cs)
+	image, e := m.launcher.Prepare(v.archive, filepath.Join(m.Root, "data/cache"), m.cs)
 	if e != nil {
 		return e
 	}
-	hash := filepath.Base(filepath.Dir(bin))
-	if restore && (!v.record.Enabled || v.record.ApprovedArchive != hash) {
+	if restore && (!v.record.Enabled || v.record.ApprovedArchive != image.ArchiveSHA256) {
 		return fmt.Errorf("%s: archive changed; enable explicitly to approve this version", p)
 	}
-	proc, e := sandbox.Start(m.ctx, sandbox.Config{ID: p, Executable: bin, DataDir: filepath.Join(m.Root, "data/db", p), SHA256: digest, Stderr: pluginStderr{m.Log, p}})
+	web, e := v.archive.LoadWeb(m.cs, image.ArchiveSHA256)
 	if e != nil {
 		return e
 	}
-	ok := false
-	defer func() {
-		if !ok {
-			proc.Close()
-		}
-	}()
-	ctx, cancel := context.WithTimeout(m.ctx, 15*time.Second)
-	defer cancel()
-	peer, e := sdk.Connect(ctx, proc.Conn)
-	if e != nil {
-		return e
-	}
-	defer func() {
-		if !ok {
-			if c, canClose := peer.(io.Closer); canClose {
-				c.Close()
+	var logoMu sync.Mutex
+	var logoKey string
+	acceptingLogo := true
+	proc, actual, e := m.launcher.Launch(m.ctx, LaunchRequest{Package: p, DataDir: filepath.Join(m.Root, "data/db", p), Image: image, Stderr: pluginStderr{m.Log, p}}, func(ctx context.Context, op string, body json.RawMessage) (any, error) {
+		if op == "logo" {
+			logoMu.Lock()
+			defer logoMu.Unlock()
+			if !acceptingLogo || manifest.Logo != "runtime" || m.logos == nil {
+				return nil, errors.New("declare a runtime logo and submit it during Setup")
 			}
+			if logoKey != "" {
+				return nil, errors.New("logo already submitted for this registration")
+			}
+			var raw []byte
+			if e := json.Unmarshal(body, &raw); e != nil {
+				return nil, e
+			}
+			var e error
+			logoKey, e = m.logos.Put(raw)
+			return nil, e
 		}
-	}()
-	actual, e := peer.Init(ctx, func(ctx context.Context, op string, body json.RawMessage) (any, error) {
 		return m.callback(ctx, p, op, body)
 	})
+	logoMu.Lock()
+	acceptingLogo = false
+	logoMu.Unlock()
 	if e != nil {
 		return e
 	}
 	if canonical(actual) != canonical(manifest) {
+		proc.Close()
 		return errors.New("registration differs from manifest")
 	}
-	a := &active{proc, peer, router, hash}
+	a := &active{proc: proc, router: router, archiveDigest: image.ArchiveSHA256, web: web}
+	if logoKey != "" && logoKey != v.record.LogoDigest {
+		if e = m.store.SetLogo(m.ctx, v.record.ID, logoKey); e != nil {
+			proc.Close()
+			return e
+		}
+	}
 	m.mu.Lock()
+	if logoKey != "" {
+		v.record.LogoDigest = logoKey
+	}
 	v.active = a
 	v.status = "running"
 	v.reason = ""
 	m.mu.Unlock()
-	ok = true
 	m.Log.Write(p, "info", "plugin started")
 	go func() {
 		e := proc.Wait()
@@ -416,9 +436,6 @@ func (m *Manager) stop(v *entry, status, why string) {
 	v.reason = why
 	m.mu.Unlock()
 	if a != nil {
-		if c, ok := a.peer.(io.Closer); ok {
-			c.Close()
-		}
 		a.proc.Close()
 		m.Log.Write(v.record.Package, "info", "plugin stopped")
 	}
@@ -463,9 +480,9 @@ func (m *Manager) Disable(p string, cascade bool) error {
 		return fmt.Errorf("active dependents: %s", strings.Join(names, ", "))
 	}
 	all := append(users, v)
-	e := m.DB.Transaction(func(tx *gorm.DB) error {
+	e := m.store.Transaction(m.ctx, func(tx StateTx) error {
 		for _, u := range all {
-			if e := tx.Model(&record{}).Where("id = ?", u.record.ID).Update("enabled", false).Error; e != nil {
+			if e := tx.Disable(u.record.ID); e != nil {
 				return e
 			}
 		}
@@ -505,8 +522,6 @@ func (m *Manager) Close() {
 			m.stop(v, "stopped", "")
 		}
 	}
-	db, _ := m.DB.DB()
-	db.Close()
 }
 func (m *Manager) Config(p string) (json.RawMessage, error) {
 	m.mu.RLock()
@@ -515,13 +530,9 @@ func (m *Manager) Config(p string) (json.RawMessage, error) {
 	if v == nil {
 		return nil, ErrMissing
 	}
-	return json.RawMessage(v.record.Config), nil
+	return plugin.ApplyConfig(v.archive.Manifest.ConfigSchema, []byte(v.record.Config), false)
 }
 func (m *Manager) SetConfig(p string, b json.RawMessage) error {
-	var obj map[string]any
-	if len(b) > 65536 || json.Unmarshal(b, &obj) != nil || obj == nil {
-		return errors.New("config must be a JSON object up to 64 KiB")
-	}
 	m.op.Lock()
 	defer m.op.Unlock()
 	if e := m.ctx.Err(); e != nil {
@@ -536,10 +547,14 @@ func (m *Manager) SetConfig(p string, b json.RawMessage) error {
 	if p == Core {
 		return errors.New("configure core using serve flags")
 	}
-	if e := m.DB.Model(&record{}).Where("id = ?", v.record.ID).Update("config", string(b)).Error; e != nil {
+	normalized, err := plugin.ApplyConfig(v.archive.Manifest.ConfigSchema, b, true)
+	if err != nil {
+		return err
+	}
+	if e := m.store.SetConfig(m.ctx, v.record.ID, string(normalized)); e != nil {
 		return e
 	}
-	v.record.Config = string(b)
+	v.record.Config = string(normalized)
 	return nil
 }
 func (m *Manager) SetRoute(p, method, path string, on bool) error {
@@ -570,7 +585,7 @@ func (m *Manager) SetRoute(p, method, path string, on bool) error {
 				next[k] = true
 			}
 			b, _ := json.Marshal(next)
-			if e := m.DB.Model(&record{}).Where("id = ?", v.record.ID).Update("switches", string(b)).Error; e != nil {
+			if e := m.store.SetSwitches(m.ctx, v.record.ID, string(b)); e != nil {
 				return e
 			}
 			v.off = next
@@ -596,6 +611,7 @@ func (m *Manager) callback(ctx context.Context, p, op string, b json.RawMessage)
 		var q struct {
 			Package, Function string
 			Input             json.RawMessage
+			Proto             *sdk.ProtoSignature
 		}
 		if e := json.Unmarshal(b, &q); e != nil {
 			return nil, e
@@ -608,12 +624,13 @@ func (m *Manager) callback(ctx context.Context, p, op string, b json.RawMessage)
 			return nil, ErrMissing
 		}
 		_, allowed := src.archive.Manifest.Dependencies[q.Package]
-		known := false
-		for _, fn := range dst.archive.Manifest.Functions {
-			known = known || fn.Name == q.Function
-		}
+		function, known := findFunction(dst.archive.Manifest, q.Function)
 		a := dst.active
+		method := m.cs.ProtoMethod(dst.archive.Manifest.Types, function.Proto)
 		m.mu.RUnlock()
+		if q.Proto != nil && (function.Proto == nil || *function.Proto != *q.Proto) {
+			return nil, errors.New("caller Protobuf signature differs from the provider")
+		}
 		if allowed && q.Package == Core && q.Function == "info" {
 			return CoreManifest, nil
 		}
@@ -622,7 +639,7 @@ func (m *Manager) callback(ctx context.Context, p, op string, b json.RawMessage)
 		}
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		return a.peer.Call(ctx, q.Function, q.Input)
+		return m.invokeFunction(ctx, q.Package, a.proc, function, method, q.Input)
 	default:
 		return nil, errors.New("unknown host operation")
 	}
@@ -651,6 +668,13 @@ func (m *Manager) Serve(p string, w http.ResponseWriter, r *http.Request) {
 	a.router.ServeHTTP(w, r)
 }
 func (m *Manager) forward(c *gin.Context, p string, r sdk.Route) {
+	alias, viaContract := c.Request.Context().Value(contractRequestKey{}).(contractRequest)
+	if viaContract && !slices.ContainsFunc(alias.contract.Routes, func(route sdk.Route) bool {
+		return route.Method == r.Method && route.Path == r.Path
+	}) {
+		c.AbortWithStatus(404)
+		return
+	}
 	m.mu.RLock()
 	v := m.items[p]
 	if v == nil {
@@ -660,8 +684,9 @@ func (m *Manager) forward(c *gin.Context, p string, r sdk.Route) {
 	}
 	a := v.active
 	off := v.off[r.Method+" "+r.Path]
+	method := m.cs.ProtoMethod(v.archive.Manifest.Types, r.Proto)
 	m.mu.RUnlock()
-	if off || a == nil {
+	if off || a == nil || viaContract && a != alias.active {
 		c.AbortWithStatus(503)
 		return
 	}
@@ -670,15 +695,22 @@ func (m *Manager) forward(c *gin.Context, p string, r sdk.Route) {
 		c.AbortWithStatus(413)
 		return
 	}
+	if r.Proto != nil && !validProtoRequest(c, method, b) {
+		return
+	}
 	hdr := c.Request.Header.Clone()
-	for _, n := range []string{"Apikey", "Authorization", "Cookie", "Proxy-Authorization", "Connection", "Transfer-Encoding", "Upgrade", "Forwarded", "X-Forwarded-For", "Origin", "Referer"} {
+	for _, n := range []string{"Apikey", "Authorization", "Cookie", "X-Openice-Session", "Proxy-Authorization", "Connection", "Transfer-Encoding", "Upgrade", "Forwarded", "X-Forwarded-For", "Origin", "Referer"} {
 		hdr.Del(n)
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
 	defer cancel()
-	res, e := a.peer.HTTP(ctx, sdk.Request{Method: r.Method, URI: c.Request.URL.RequestURI(), Header: hdr, Body: b})
+	res, e := a.proc.HTTP(ctx, sdk.Request{Method: r.Method, URI: c.Request.URL.RequestURI(), Header: hdr, Body: b})
 	if e != nil || res.Status < 200 || res.Status > 599 {
 		c.JSON(502, gin.H{"error": "plugin request failed"})
+		return
+	}
+	if r.Proto != nil && res.Status < 300 && !m.validProtoReply(p, method, res) {
+		c.JSON(502, gin.H{"error": "plugin response violates the Protobuf contract"})
 		return
 	}
 	for _, n := range []string{"Content-Type", "Content-Language", "Content-Disposition", "Cache-Control", "ETag", "Last-Modified"} {

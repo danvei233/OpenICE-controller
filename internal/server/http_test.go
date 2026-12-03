@@ -7,17 +7,22 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	rt "openice/internal/runtime"
+	"openice/internal/bootstrap"
+	"openice/internal/bundle"
+	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 )
 
 func TestControllerGate(t *testing.T) {
 	gin.SetMode(gin.ReleaseMode)
-	m, e := rt.Open(t.TempDir())
+	root := t.TempDir()
+	m, store, e := bootstrap.Open(root)
 	if e != nil {
 		t.Fatal(e)
 	}
+	defer store.Close()
 	defer m.Close()
 	origin := "http://127.0.0.1:18821"
 	s := &Server{Manager: m, Gate: NewGate("secret", origin), Shutdown: func() {}}
@@ -81,6 +86,38 @@ func TestControllerGate(t *testing.T) {
 	}
 	if w = send("GET", "/p/core/info", "", "", "", cookies[0]); w.Code != 404 {
 		t.Fatal("controller served plugin content", w.Code)
+	}
+	contract := `{"prefix":"/c/vms","routes":[{"method":"GET","path":"/machines"}],"functions":["list_vms"]}`
+	if w = send("PUT", "/api/v1/contracts/vm_manager", contract, "", "http://evil.invalid", cookies[0]); w.Code != 403 {
+		t.Fatal("contract write without matching origin", w.Code)
+	}
+	if w = send("PUT", "/api/v1/contracts/vm_manager", contract, "", origin, cookies[0]); w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if w = send("GET", "/api/v1/contracts", "", "", "", cookies[0]); w.Code != 200 || !strings.Contains(w.Body.String(), `"route_prefix":"/c/vms"`) {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	saved, err := bundle.LoadContracts(filepath.Join(root, "Interface"))
+	if err != nil || saved["vm_manager"].Prefix != "/c/vms" {
+		t.Fatal(saved, err)
+	}
+	shared := `{"unique":false,"prefix":"/c/vms","routes":[{"method":"GET","path":"/machines"}],"functions":["list_vms"]}`
+	if w = send("PUT", "/api/v1/contracts/vm_manager", shared, "", origin, cookies[0]); w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if w = send("PUT", "/api/v1/contracts/vm_manager", contract, "", origin, cookies[0]); w.Code != 200 {
+		t.Fatal("legacy update omitting unique", w.Code, w.Body.String())
+	}
+	if w = send("GET", "/api/v1/contracts", "", "", "", cookies[0]); w.Code != 200 ||
+		!strings.Contains(w.Body.String(), `"prefix":"/c/vms","unique":false`) ||
+		strings.Contains(w.Body.String(), `"route_prefix":"/c/vms"`) {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if w = send("DELETE", "/api/v1/contracts/vm_manager", "", "", origin, cookies[0]); w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if w = send("DELETE", "/api/v1/contracts/plugin", "", "", origin, cookies[0]); w.Code != 409 {
+		t.Fatal("deleted the base contract", w.Code)
 	}
 }
 

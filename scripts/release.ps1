@@ -1,4 +1,4 @@
-# Run on the target desktop OS. Build both platforms' plugin images, then pack a native desktop release.
+# Run on the target desktop OS. Build the plugin bundles and pack a native desktop release.
 [CmdletBinding()]
 param([switch] $SkipFrontend)
 $ErrorActionPreference = 'Stop'
@@ -18,10 +18,19 @@ try {
     $pack = Join-Path $out 'plugin'
     $scratch = Join-Path $root 'tmp/release-tools'
     New-Item -ItemType Directory -Force $pack,$scratch | Out-Null
+    $uiSource = Join-Path $scratch 'presentation-ui-source'
+    $pluginUI = Join-Path $scratch 'presentation-ui'
+    New-Item -ItemType Directory -Force $uiSource | Out-Null
+    Copy-Item -Path examples/provider-ui/package.json,examples/provider-ui/package-lock.json,examples/provider-ui/vite.config.mjs,examples/provider-ui/src -Destination $uiSource -Recurse -Force
+    Push-Location $uiSource
+    try {
+        npm ci
+        node node_modules/vite/bin/vite.js build --outDir $pluginUI --emptyOutDir
+    } finally { Pop-Location }
     $ext = if ($native -eq 'windows') { '.exe' } else { '' }
     $tool = Join-Path $scratch "icepack$ext"
     go build -o $tool ./cmd/icepack
-    foreach ($sample in 'provider','consumer') {
+    foreach ($sample in 'provider','consumer','presentation') {
         $images = @()
         foreach ($os in 'windows','linux') {
             $env:GOOS=$os; $env:GOARCH='amd64'; $env:CGO_ENABLED='0'
@@ -29,7 +38,8 @@ try {
             go build -trimpath -ldflags '-s -w' -o $imagePath "./examples/$sample"
             $images += @('-bin', "${os}_amd64=$imagePath")
         }
-        & $tool -manifest "examples/$sample/manifest.json" -out "$pack/$sample.zip" @images
+        $uiArgs = if ($sample -eq 'presentation') { @('-ui', $pluginUI) } else { @() }
+        & $tool -manifest "examples/$sample/manifest.json" -out "$pack/$sample.zip" @images @uiArgs
     }
     $env:GOOS=$native
     if ($native -eq 'windows') {

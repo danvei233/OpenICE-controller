@@ -16,7 +16,7 @@ import (
 )
 
 func testManifest() Manifest {
-	return Manifest{Package: "com.example.test", Name: "Test", Version: "1.0.0", Author: "Tester", Description: "test", Types: []string{"service"}, Routes: []Route{{"GET", "/info"}}, Functions: []Function{{"info", "{}", "Manifest"}}}
+	return Manifest{Package: "com.example.test", Name: "Test", Version: "1.0.0", Author: "Tester", Description: "test", Types: []string{"service"}, Routes: []Route{{Method: "GET", Path: "/info"}}, Functions: []Function{{Name: "info", Input: "{}", Output: "Manifest"}}}
 }
 
 func startPair(t *testing.T, m Manifest, setup Setup) Peer {
@@ -89,7 +89,7 @@ func TestConnectRejectsChangedPeerCertificate(t *testing.T) {
 
 func TestInitRejectsMissingFunction(t *testing.T) {
 	m := testManifest()
-	m.Functions = append(m.Functions, Function{"other", "{}", "{}"})
+	m.Functions = append(m.Functions, Function{Name: "other", Input: "{}", Output: "{}"})
 	p := startPair(t, m, nil)
 	if _, err := p.Init(context.Background(), nil); err == nil {
 		t.Fatal("missing declared function accepted")
@@ -98,7 +98,7 @@ func TestInitRejectsMissingFunction(t *testing.T) {
 
 func TestCallbacksAndInfoAcrossAuthenticatedPipe(t *testing.T) {
 	m := testManifest()
-	m.Routes = append(m.Routes, Route{"POST", "/query"})
+	m.Routes = append(m.Routes, Route{Method: "POST", Path: "/query"})
 	p := startPair(t, m, func(ctx context.Context, a *App) error {
 		a.Handle("POST", "/query", func(c *gin.Context) {
 			var v map[string]string
@@ -140,7 +140,7 @@ func TestCallbacksAndInfoAcrossAuthenticatedPipe(t *testing.T) {
 
 func TestFailedSecondInitKeepsOriginalHostCallback(t *testing.T) {
 	m := testManifest()
-	m.Functions = append(m.Functions, Function{"mode", "{}", "string"})
+	m.Functions = append(m.Functions, Function{Name: "mode", Input: "{}", Output: "string"})
 	p := startPair(t, m, func(ctx context.Context, a *App) error {
 		return a.RegisterFunc("mode", func(ctx context.Context, input json.RawMessage) (any, error) {
 			var mode string
@@ -165,7 +165,7 @@ func TestFailedSecondInitKeepsOriginalHostCallback(t *testing.T) {
 
 func TestHTTPRejectsUnusableHeaderAndStatusBeforeReturningToHost(t *testing.T) {
 	m := testManifest()
-	m.Routes = append(m.Routes, Route{"GET", "/bad"})
+	m.Routes = append(m.Routes, Route{Method: "GET", Path: "/bad"})
 	p := startPair(t, m, func(ctx context.Context, a *App) error {
 		a.Handle("GET", "/bad", func(c *gin.Context) {
 			if c.Query("mode") == "status" {

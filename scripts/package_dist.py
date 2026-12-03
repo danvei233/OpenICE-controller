@@ -12,7 +12,9 @@ release = root / "release"
 def pack(platform, samples):
     target = release / platform
     exe = "openice.exe" if platform == "windows_amd64" else "openice"
-    files = [exe, "README.md", "examples/README.md", "Interface/plugin.json", "Interface/README.md", "plugin/provider.zip", "plugin/consumer.zip"]
+    files = [exe, "README.md", "examples/README.md", "docs/plugin-presentation.md", "Interface/plugin.json", "Interface/vm_manager.json",
+             "Interface/vm_lookup.json", "Interface/vm_lookup.proto", "Interface/vm_lookup.pb",
+             "Interface/README.md", "plugin/provider.zip", "plugin/consumer.zip", "plugin/presentation.zip"]
     for name in files[1:]:
         source = samples / pathlib.Path(name).name if name.startswith("plugin/") else root / name
         dest = target / name

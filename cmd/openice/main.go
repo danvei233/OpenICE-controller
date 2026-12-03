@@ -16,9 +16,11 @@ import (
 	"net/url"
 	"openice/clientauth"
 	"openice/internal/auth"
+	"openice/internal/bootstrap"
 	"openice/internal/controller"
 	rt "openice/internal/runtime"
 	"openice/internal/server"
+	"openice/internal/storage"
 	"openice/web"
 	"os"
 	"os/exec"
@@ -188,19 +190,21 @@ func serve(root, address string, debug bool, cert, key string) error {
 			return e
 		}
 	}
-	m, e := rt.Open(root)
+	m, store, e := bootstrap.Open(root)
 	if e != nil {
 		return e
 	}
+	defer store.Close()
 	defer m.Close()
 	id, k, e := credential(root, true)
 	if e != nil {
 		return e
 	}
-	a, e := auth.New(m.DB, id, k)
+	replay, e := storage.NewReplayStore(store.DB())
 	if e != nil {
 		return e
 	}
+	a := auth.New(replay, id, k)
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	st := sessionFile{"http://" + local.Addr().String(), auth.Random()}

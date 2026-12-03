@@ -1,0 +1,21 @@
+syntax = "proto3";
+
+package openice.vm.v1;
+
+option go_package = "openice/examples/presentation/lookupv1";
+
+service VMDirectory {
+  rpc Lookup(LookupRequest) returns (LookupResponse);
+}
+
+message LookupRequest {
+  string vm_id = 1;
+  uint64 request_id = 2;
+}
+
+message LookupResponse {
+  string vm_id = 1;
+  string name = 2;
+  string state = 3;
+  uint64 request_id = 4;
+}

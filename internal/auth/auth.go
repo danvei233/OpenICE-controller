@@ -5,27 +5,29 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"net/http"
+	"time"
+
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
-	"gorm.io/gorm"
-	"net/http"
+
 	"openice/clientauth"
-	"time"
 )
 
-type used struct {
-	ID  string `gorm:"primaryKey"`
-	Exp int64  `gorm:"index"`
-}
-type Auth struct {
-	db  *gorm.DB
-	ID  string
-	Key []byte
+type ReplayStore interface {
+	// Consume atomically records a key. A duplicate key or storage failure returns an error.
+	Consume(key string, expiresAt int64) error
+	Prune(expiredThrough int64) error
 }
 
-func New(db *gorm.DB, id string, key []byte) (*Auth, error) {
-	e := db.AutoMigrate(&used{})
-	return &Auth{db, id, key}, e
+type Auth struct {
+	replay ReplayStore
+	ID     string
+	Key    []byte
+}
+
+func New(replay ReplayStore, id string, key []byte) *Auth {
+	return &Auth{replay: replay, ID: id, Key: key}
 }
 func Random() string {
 	var b [32]byte
@@ -53,9 +55,9 @@ func (a *Auth) Verify(s string, r *http.Request, body []byte) error {
 		return bad
 	}
 	k := sha256.Sum256([]byte(c.Issuer + ":" + c.ID))
-	if a.db.Create(&used{hex.EncodeToString(k[:]), int64(*c.Expiry)}).Error != nil {
+	if a.replay.Consume(hex.EncodeToString(k[:]), int64(*c.Expiry)) != nil {
 		return bad
 	}
 	return nil
 }
-func (a *Auth) Prune() { a.db.Where("exp <= ?", time.Now().Unix()).Delete(&used{}) }
+func (a *Auth) Prune() error { return a.replay.Prune(time.Now().Unix()) }

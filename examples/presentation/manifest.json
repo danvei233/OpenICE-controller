@@ -1,0 +1,41 @@
+{
+  "package":"com.example.presentation",
+  "name":"Echo 工作台",
+  "version":"1.0.0",
+  "author":"OPENICE examples",
+  "description":"## Hyper-V 模拟控制台\n\n用 **主机概览** 查看虚拟机状态、资源分配和最近活动；在 **虚拟机管理** 中搜索虚拟机并执行启动、关机、暂停、恢复或重启。模拟状态保存在此插件的 SQLite 数据库中。\n\n两个页面都从侧栏访问，也可以在此插件的 **页面** 标签中打开。",
+  "project_url":"https://opensource.org/license/mit",
+  "license":"MIT License",
+  "logo":"runtime",
+  "types":["plugin","vm_manager","vm_lookup"],
+  "dependencies":{},
+  "routes":[
+    {"method":"GET","path":"/info"},
+    {"method":"GET","path":"/vms","docs":{"summary":"列出虚拟机和当前电源状态。"}},
+    {"method":"POST","path":"/vms/lookup","proto":{"method":"openice.vm.v1.VMDirectory.Lookup","sha256":"5c5c917990c6ed25829f836fa65a91d0c0f8741fd0427f7fd54ac6ccae27fbef"},"docs":{"summary":"按 ID 查询虚拟机。请求与响应共用 Protobuf 契约。","examples":[{"input":{"vmId":"backup-node","requestId":"18446744073709551615"},"output":{"vmId":"backup-node","name":"BACKUP-NODE-01","state":"off","requestId":"18446744073709551615"}}]}},
+    {"method":"POST","path":"/vms/:id/power","docs":{"summary":"执行指定虚拟机的电源操作。","input":{"type":"object","required":["action"],"properties":{"action":{"enum":["start","shutdown","restart","pause","resume","power_off"]}}}}},
+    {"method":"GET","path":"/status","docs":{"summary":"读取当前显示配置。","input":{"type":"object","properties":{}},"output":{"type":"object","properties":{"limit":{"type":"integer"}}},"examples":[{"name":"默认状态","input":{},"output":{"limit":12}}]}}
+  ],
+  "functions":[
+    {"name":"info","input":"{}","output":"Manifest"},
+    {"name":"echo","docs":{"summary":"返回收到的文本。","input":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]},"output":{"type":"object","properties":{"text":{"type":"string"}}},"examples":[{"name":"回显文本","input":{"text":"hello"},"output":{"text":"hello"}}]}},
+    {"name":"lookup_vm","proto":{"method":"openice.vm.v1.VMDirectory.Lookup","sha256":"5c5c917990c6ed25829f836fa65a91d0c0f8741fd0427f7fd54ac6ccae27fbef"},"docs":{"summary":"使用 Protobuf 签名读取单台虚拟机。"}},
+    {"name":"list_vms","docs":{"summary":"读取模拟虚拟机及其当前状态。","input":{"type":"null"},"output":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"name":{"type":"string"},"state":{"enum":["running","off","paused"]},"vcpu":{"type":"integer"},"memory_gib":{"type":"integer"},"disk_gib":{"type":"integer"}}}}}},
+    {"name":"power_vm","docs":{"summary":"修改指定模拟虚拟机的电源状态并返回更新后的列表。","input":{"type":"object","required":["id","action"],"properties":{"id":{"type":"string"},"action":{"enum":["start","shutdown","restart","pause","resume","power_off"]}}},"output":{"type":"array","items":{"type":"object"}},"examples":[{"name":"启动备份节点","input":{"id":"backup-node","action":"start"}}]}}
+  ],
+  "config_schema":[
+    {"type":"section","label":"显示设置","info":"调整插件的默认显示行为。"},
+    {"type":"integer","name":"limit","label":"条数限制","required":true,"minimum":1,"maximum":50,"default":12,"info":"接受 1 至 50 的整数。","show_info":true},
+    {"type":"select","name":"mode","label":"显示密度","default":"normal","options":[{"value":"normal","label":"标准"},{"value":"compact","label":"紧凑"}]},
+    {"type":"switch","name":"show_status","label":"显示状态","default":true},
+    {"type":"divider"},
+    {"type":"section","label":"高级设置"},
+    {"type":"text","name":"tag","label":"标签","default":"echo","pattern":"^[a-z][a-z0-9-]*$","info":"小写字母开头，可包含数字和短横线。"},
+    {"type":"textarea","name":"note","label":"备注","max_length":160}
+  ],
+  "web_pages":[
+    {"id":"home","title":"主机概览","entry":"remoteEntry.js","module":"./Panel","default":true,"calls":["list_vms","echo","lookup_vm"]},
+    {"id":"guide","title":"虚拟机管理","entry":"remoteEntry.js","module":"./Guide","calls":["list_vms","power_vm"]}
+  ],
+  "sidebar":[{"page":"home"},{"page":"guide"}]
+}

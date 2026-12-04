@@ -95,6 +95,11 @@ var CoreManifest = sdk.Manifest{
 }
 
 func New(root string, contracts bundle.Contracts, store Store, launcher Launcher, log *Log, logos ...LogoStore) *Manager {
+	return NewWithCore(root, contracts, store, launcher, log, CoreManifest, logos...)
+}
+
+// NewWithCore installs the embedding host's built-in plugin at ID 0.
+func NewWithCore(root string, contracts bundle.Contracts, store Store, launcher Launcher, log *Log, core sdk.Manifest, logos ...LogoStore) *Manager {
 	ctx, cancel := context.WithCancel(context.Background())
 	var cache LogoStore
 	if len(logos) > 0 {
@@ -104,7 +109,7 @@ func New(root string, contracts bundle.Contracts, store Store, launcher Launcher
 		logos: cache,
 		Root:  root, cs: contracts, store: store, launcher: launcher, Log: log,
 		ctx: ctx, cancel: cancel, items: map[string]*entry{
-			Core: {archive: bundle.Archive{Manifest: CoreManifest}, record: Record{Enabled: true, Config: "{}"}, off: map[string]bool{}, status: "running"},
+			Core: {archive: bundle.Archive{Manifest: core}, record: Record{Enabled: true, Config: "{}"}, off: map[string]bool{}, status: "running"},
 		},
 	}
 }
@@ -499,15 +504,19 @@ func (m *Manager) Disable(p string, cascade bool) error {
 	}
 	return nil
 }
-func (m *Manager) Restore() {
+func (m *Manager) Restore() error {
+	var failures []error
 	for _, v := range m.Catalog() {
 		if m.ctx.Err() != nil {
-			return
+			break
 		}
 		if v.Enabled && v.Package != Core {
-			_ = m.enable(v.Package, true)
+			if err := m.enable(v.Package, true); err != nil {
+				failures = append(failures, fmt.Errorf("%s: %w", v.Package, err))
+			}
 		}
 	}
+	return errors.Join(append(failures, m.ctx.Err())...)
 }
 
 // Cancel interrupts plugin handshakes, calls and process lifetimes even when
@@ -624,15 +633,16 @@ func (m *Manager) callback(ctx context.Context, p, op string, b json.RawMessage)
 			return nil, ErrMissing
 		}
 		_, allowed := src.archive.Manifest.Dependencies[q.Package]
-		function, known := findFunction(dst.archive.Manifest, q.Function)
+		manifest := dst.archive.Manifest
+		function, known := findFunction(manifest, q.Function)
 		a := dst.active
-		method := m.cs.ProtoMethod(dst.archive.Manifest.Types, function.Proto)
+		method := m.cs.ProtoMethod(manifest.Types, function.Proto)
 		m.mu.RUnlock()
 		if q.Proto != nil && (function.Proto == nil || *function.Proto != *q.Proto) {
 			return nil, errors.New("caller Protobuf signature differs from the provider")
 		}
 		if allowed && q.Package == Core && q.Function == "info" {
-			return CoreManifest, nil
+			return manifest, nil
 		}
 		if !allowed || !known || a == nil {
 			return nil, errors.New("dependency function unavailable or undeclared")
@@ -658,7 +668,7 @@ func (m *Manager) Serve(p string, w http.ResponseWriter, r *http.Request) {
 	}
 	if p == Core && r.Method == "GET" && r.URL.Path == "/info" {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(CoreManifest)
+		json.NewEncoder(w).Encode(v.archive.Manifest)
 		return
 	}
 	if a == nil {

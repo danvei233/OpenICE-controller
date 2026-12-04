@@ -1,0 +1,12 @@
+root = "."
+tmp_dir = "tmp"
+[build]
+cmd = "go build -o ./tmp/controller-dev.exe ./cmd/controller"
+bin = "./tmp/controller-dev.exe"
+args_bin = ["serve", "--home", ".local", "--listen", "127.0.0.1:18830"]
+include_ext = ["go"]
+exclude_dir = ["tmp", "web", "plugin", "data", ".local"]
+delay = 500
+stop_on_error = false
+send_interrupt = true
+kill_delay = "1s"

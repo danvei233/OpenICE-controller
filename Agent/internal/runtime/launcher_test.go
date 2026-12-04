@@ -147,7 +147,9 @@ func TestRestoreChecksExtractedArchiveBeforeLaunch(t *testing.T) {
 	m, f, store := launcherManager(t, sdk.Manifest{Package: "plugin", Version: "1.0.0"})
 	m.items["plugin"].record.Enabled = true
 	m.items["plugin"].record.ApprovedArchive = "older archive"
-	m.Restore()
+	if err := m.Restore(); err == nil || !strings.Contains(err.Error(), "archive changed") {
+		t.Fatalf("restore should report the archive approval failure: %v", err)
+	}
 	v, _ := m.Get("plugin")
 	if v.Status != "error" || len(f.prepared) != 1 || len(f.launched) != 0 || len(store.approved) != 0 {
 		t.Fatalf("restore: %+v; prepared %v, launched %v, approvals %v", v, f.prepared, f.launched, store.approved)

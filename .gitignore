@@ -1,9 +1,28 @@
+# Active local state from the original Agent layout remains ignored.
 /data/
 /plugin/*.zip
+/web/node_modules/
+/webassets.air
 /release/
 /tmp/
-*.test
+
+# Each application owns its build output and runtime home.
+/Agent/data/
+/Agent/plugin/*.zip
+/Agent/tmp/
+/Agent/release/
+/Agent/webassets.air
+/Controller/data/
+/Controller/plugin/*.zip
+/Controller/tmp/
+/Controller/release/
+/Controller/.local/
+/Controller/web/playwright-report/
+/Controller/web/test-results/
 /openice
 /openice.exe
-web/node_modules/
-/webassets.air
+/Agent/openice
+/Agent/openice.exe
+/Controller/controller
+/Controller/controller.exe
+*.test

@@ -40,10 +40,12 @@ type Manifest struct {
 	Functions    []Function        `json:"functions"`
 }
 type Route struct {
-	Docs   *EndpointDocs   `json:"docs,omitempty"`
-	Method string          `json:"method"`
-	Path   string          `json:"path"`
-	Proto  *ProtoSignature `json:"proto,omitempty"`
+	Docs           *EndpointDocs   `json:"docs,omitempty"`
+	Method         string          `json:"method"`
+	Path           string          `json:"path"`
+	Proto          *ProtoSignature `json:"proto,omitempty"`
+	InputLocation  string          `json:"input_location,omitempty"`
+	RequiredFields []string        `json:"required_fields,omitempty"`
 }
 type Function struct {
 	Docs   *EndpointDocs   `json:"docs,omitempty"`
@@ -70,22 +72,27 @@ type Peer interface {
 }
 type Setup func(context.Context, *App) error
 type Handler func(context.Context, json.RawMessage) (any, error)
+type protoRouteBinding struct {
+	signature     ProtoSignature
+	inputLocation string
+}
+
 type App struct {
 	router       *gin.Engine
 	db           *gorm.DB
 	functions    map[string]Handler
 	protoFuncs   map[string]ProtoSignature
-	protoRoutes  map[string]ProtoSignature
+	protoRoutes  map[string]protoRouteBinding
 	registration sync.Mutex
 	sealed       bool
 }
 
 // Handle registers a Gin route during Setup.
 func (a *App) Handle(method, path string, fn gin.HandlerFunc) error {
-	return a.handle(method, path, fn, nil)
+	return a.handle(method, path, fn, nil, "")
 }
 
-func (a *App) handle(method, path string, fn gin.HandlerFunc, signature *ProtoSignature) error {
+func (a *App) handle(method, path string, fn gin.HandlerFunc, signature *ProtoSignature, inputLocation string) error {
 	a.registration.Lock()
 	defer a.registration.Unlock()
 	if a.sealed {
@@ -94,12 +101,18 @@ func (a *App) handle(method, path string, fn gin.HandlerFunc, signature *ProtoSi
 	if fn == nil {
 		return errors.New("route handler required")
 	}
+	if signature == nil && inputLocation != "" {
+		return errors.New("Protobuf route options require a Protobuf signature")
+	}
 	a.router.Handle(method, path, fn)
 	if signature != nil {
 		if a.protoRoutes == nil {
-			a.protoRoutes = make(map[string]ProtoSignature)
+			a.protoRoutes = make(map[string]protoRouteBinding)
 		}
-		a.protoRoutes[method+" "+path] = *signature
+		a.protoRoutes[method+" "+path] = protoRouteBinding{
+			signature:     *signature,
+			inputLocation: inputLocation,
+		}
 	}
 	return nil
 }
@@ -232,27 +245,27 @@ func verify(a *App, m Manifest) error {
 	a.registration.Lock()
 	defer a.registration.Unlock()
 	a.sealed = true
-	routes := map[Route]bool{}
+	routes := map[string]Route{}
 	for _, v := range m.Routes {
-		if err := verifyProto(v.Method+" "+v.Path, v.Proto, a.protoRoutes); err != nil {
+		key := v.Method + " " + v.Path
+		if err := verifyRouteProto(key, v, a.protoRoutes); err != nil {
 			return err
 		}
 		v.Docs = nil
-		v.Proto = nil
-		if routes[v] {
+		if _, exists := routes[key]; exists {
 			return fmt.Errorf("duplicate manifest route: %v", v)
 		}
-		routes[v] = true
+		routes[key] = v
 	}
 	for _, v := range a.router.Routes() {
-		k := Route{Method: v.Method, Path: v.Path}
-		if !routes[k] {
-			return fmt.Errorf("undeclared route: %s %s", k.Method, k.Path)
+		key := v.Method + " " + v.Path
+		if _, exists := routes[key]; !exists {
+			return fmt.Errorf("undeclared route: %s", key)
 		}
-		delete(routes, k)
+		delete(routes, key)
 	}
-	for k := range routes {
-		return fmt.Errorf("route handler missing: %s %s", k.Method, k.Path)
+	for key := range routes {
+		return fmt.Errorf("route handler missing: %s", key)
 	}
 	fns := map[string]bool{}
 	for _, f := range m.Functions {

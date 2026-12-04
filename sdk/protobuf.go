@@ -36,6 +36,34 @@ func verifyProto(key string, expected *ProtoSignature, registered map[string]Pro
 	return fmt.Errorf("%s: Protobuf declaration and typed SDK registration differ", key)
 }
 
+func verifyRouteProto(key string, expected Route, registered map[string]protoRouteBinding) error {
+	actual, typed := registered[key]
+	if expected.Proto == nil {
+		if typed || expected.InputLocation != "" || len(expected.RequiredFields) != 0 {
+			return fmt.Errorf("%s: Protobuf declaration and typed SDK registration differ", key)
+		}
+		return nil
+	}
+	if !typed || actual.signature != *expected.Proto {
+		return fmt.Errorf("%s: Protobuf declaration and typed SDK registration differ", key)
+	}
+	if len(expected.RequiredFields) != 0 {
+		return fmt.Errorf("%s: required fields belong to the Interface contract", key)
+	}
+	location := expected.InputLocation
+	if location == "" {
+		location = "body"
+	}
+	registeredLocation := actual.inputLocation
+	if registeredLocation == "" {
+		registeredLocation = "body"
+	}
+	if location != registeredLocation {
+		return fmt.Errorf("%s: Protobuf input rules differ from the manifest", key)
+	}
+	return nil
+}
+
 func checkMessages(method protoreflect.MethodDescriptor, in, out proto.Message) error {
 	if method == nil || method.IsStreamingClient() || method.IsStreamingServer() {
 		return errors.New("expected a unary Protobuf method")
@@ -86,23 +114,54 @@ func RegisterProtoFunc[I, O proto.Message](a *App, name string, method protorefl
 
 // HandleProto binds a JSON POST body to the generated request and response.
 func HandleProto[I, O proto.Message](a *App, path string, method protoreflect.MethodDescriptor, fn func(context.Context, I) (O, error)) error {
+	return HandleProtoWithOptions(a, http.MethodPost, path, method, ProtoRouteOptions{InputLocation: "body"}, fn)
+}
+
+// ProtoRouteOptions describes how a typed HTTP route receives its request.
+type ProtoRouteOptions struct {
+	InputLocation string
+}
+
+// HandleProtoWithOptions registers a typed HTTP route using either its JSON
+// body or URL query as the Protobuf input.
+func HandleProtoWithOptions[I, O proto.Message](a *App, httpMethod, path string, method protoreflect.MethodDescriptor, options ProtoRouteOptions, fn func(context.Context, I) (O, error)) error {
+	location := options.InputLocation
+	if location == "" {
+		location = "body"
+	}
+	if location != "body" && location != "query" {
+		return errors.New("Protobuf input location must be body or query")
+	}
+	if location == "body" && httpMethod != http.MethodPost {
+		return errors.New("Protobuf body binding requires a POST route")
+	}
+	if method == nil {
+		return errors.New("Protobuf method required")
+	}
 	handler, err := typedHandler(method, fn)
 	if err != nil {
 		return err
 	}
 	signature := Signature(method)
-	return a.handle(http.MethodPost, path, func(c *gin.Context) {
-		contentType, _, _ := mime.ParseMediaType(c.GetHeader("Content-Type"))
-		if contentType != "application/json" {
-			c.Status(http.StatusUnsupportedMediaType)
-			return
+	return a.handle(httpMethod, path, func(c *gin.Context) {
+		var body []byte
+		var requestErr error
+		if location == "query" {
+			body, requestErr = protosig.QueryJSON(method.Input(), c.Request.URL.Query(), nil)
+		} else {
+			contentType, _, _ := mime.ParseMediaType(c.GetHeader("Content-Type"))
+			if contentType != "application/json" {
+				c.Status(http.StatusUnsupportedMediaType)
+				return
+			}
+			body, requestErr = io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 2<<20))
+			if requestErr != nil {
+				c.Status(http.StatusRequestEntityTooLarge)
+				return
+			}
+			requestErr = protosig.CheckJSON(method.Input(), body)
 		}
-		body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 2<<20))
-		if err != nil {
-			c.Status(http.StatusRequestEntityTooLarge)
-			return
-		}
-		if err := protosig.CheckJSON(method.Input(), body); err != nil {
+		if requestErr != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid Protobuf request"})
 			return
 		}
@@ -112,7 +171,15 @@ func HandleProto[I, O proto.Message](a *App, path string, method protoreflect.Me
 			return
 		}
 		c.Data(http.StatusOK, "application/json", reply.(json.RawMessage))
-	}, &signature)
+	}, &signature, location)
+}
+
+// HandleProtoQuery registers a typed HTTP route whose Protobuf request fields
+// come from URL query parameters.
+func HandleProtoQuery[I, O proto.Message](a *App, httpMethod, path string, method protoreflect.MethodDescriptor, fn func(context.Context, I) (O, error)) error {
+	return HandleProtoWithOptions(a, httpMethod, path, method, ProtoRouteOptions{
+		InputLocation: "query",
+	}, fn)
 }
 
 // CallProto encodes and decodes a function call using its Protobuf message types.

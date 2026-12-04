@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -40,7 +41,7 @@ func (m *Manager) invokeFunction(ctx context.Context, pkg string, proc Process, 
 	return output, err
 }
 
-func validProtoRequest(c *gin.Context, method protoreflect.MethodDescriptor, body []byte) bool {
+func validProtoRequest(c *gin.Context, method protoreflect.MethodDescriptor, required []string, body []byte) bool {
 	if method == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Protobuf method unavailable"})
 		return false
@@ -50,8 +51,24 @@ func validProtoRequest(c *gin.Context, method protoreflect.MethodDescriptor, bod
 		c.JSON(http.StatusUnsupportedMediaType, gin.H{"error": "expected application/json"})
 		return false
 	}
-	if err := protosig.CheckJSON(method.Input(), body); err != nil {
+	if err := protosig.CheckJSONRequired(method.Input(), body, required); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "request body violates the Protobuf contract"})
+		return false
+	}
+	return true
+}
+
+func validProtoQueryRequest(c *gin.Context, method protoreflect.MethodDescriptor, required []string, body []byte) bool {
+	if method == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Protobuf method unavailable"})
+		return false
+	}
+	if len(bytes.TrimSpace(body)) != 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "query-bound Protobuf routes do not accept a request body"})
+		return false
+	}
+	if _, err := protosig.QueryJSON(method.Input(), c.Request.URL.Query(), required); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "query parameters violate the Protobuf contract"})
 		return false
 	}
 	return true

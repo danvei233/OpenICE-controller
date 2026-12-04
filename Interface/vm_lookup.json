@@ -10,7 +10,18 @@
       "proto": {
         "method": "openice.vm.v1.VMDirectory.Lookup",
         "sha256": "5c5c917990c6ed25829f836fa65a91d0c0f8741fd0427f7fd54ac6ccae27fbef"
-      }
+      },
+      "required_fields": ["vm_id"]
+    },
+    {
+      "method": "GET",
+      "path": "/vms/lookup",
+      "proto": {
+        "method": "openice.vm.v1.VMDirectory.Lookup",
+        "sha256": "5c5c917990c6ed25829f836fa65a91d0c0f8741fd0427f7fd54ac6ccae27fbef"
+      },
+      "input_location": "query",
+      "required_fields": ["vm_id"]
     }
   ],
   "functions": ["lookup_vm"],

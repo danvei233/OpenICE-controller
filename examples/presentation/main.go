@@ -9,6 +9,7 @@ import (
 	"image/color"
 	"image/png"
 	"log"
+	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -46,7 +47,12 @@ func setup(ctx context.Context, app *sdk.App) error {
 	if err := sdk.RegisterProtoFunc(app, "lookup_vm", lookup, lab.lookup); err != nil {
 		return err
 	}
-	if err := sdk.HandleProto(app, "/vms/lookup", lookup, lab.lookup); err != nil {
+	if err := sdk.HandleProtoWithOptions(app, http.MethodPost, "/vms/lookup", lookup, sdk.ProtoRouteOptions{
+		InputLocation: "body",
+	}, lab.lookup); err != nil {
+		return err
+	}
+	if err := sdk.HandleProtoQuery(app, http.MethodGet, "/vms/lookup", lookup, lab.lookup); err != nil {
 		return err
 	}
 	if err := app.RegisterFunc("list_vms", func(ctx context.Context, _ json.RawMessage) (any, error) {

@@ -685,6 +685,11 @@ func (m *Manager) forward(c *gin.Context, p string, r sdk.Route) {
 	a := v.active
 	off := v.off[r.Method+" "+r.Path]
 	method := m.cs.ProtoMethod(v.archive.Manifest.Types, r.Proto)
+	if r.Proto != nil {
+		if policy, found := m.cs.ProtoRoute(v.archive.Manifest.Types, r.Method, r.Path); found {
+			r.RequiredFields = policy.RequiredFields
+		}
+	}
 	m.mu.RUnlock()
 	if off || a == nil || viaContract && a != alias.active {
 		c.AbortWithStatus(503)
@@ -695,8 +700,18 @@ func (m *Manager) forward(c *gin.Context, p string, r sdk.Route) {
 		c.AbortWithStatus(413)
 		return
 	}
-	if r.Proto != nil && !validProtoRequest(c, method, b) {
-		return
+	if r.Proto != nil {
+		location := r.InputLocation
+		if location == "" {
+			location = "body"
+		}
+		if location == "query" {
+			if !validProtoQueryRequest(c, method, r.RequiredFields, b) {
+				return
+			}
+		} else if !validProtoRequest(c, method, r.RequiredFields, b) {
+			return
+		}
 	}
 	hdr := c.Request.Header.Clone()
 	for _, n := range []string{"Apikey", "Authorization", "Cookie", "X-Openice-Session", "Proxy-Authorization", "Connection", "Transfer-Encoding", "Upgrade", "Forwarded", "X-Forwarded-For", "Origin", "Referer"} {

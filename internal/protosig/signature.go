@@ -2,8 +2,12 @@
 package protosig
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -47,4 +51,37 @@ func Digest(method protoreflect.MethodDescriptor) string {
 
 func CheckJSON(message protoreflect.MessageDescriptor, data []byte) error {
 	return protojson.Unmarshal(data, dynamicpb.NewMessage(message))
+}
+
+func CheckJSONRequired(message protoreflect.MessageDescriptor, data []byte, required []string) error {
+	if err := CheckJSON(message, data); err != nil {
+		return err
+	}
+	if len(required) == 0 {
+		return nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil || fields == nil {
+		return errors.New("Protobuf input must be a JSON object")
+	}
+	if err := ValidateRequired(message, required); err != nil {
+		return err
+	}
+	for _, name := range required {
+		field := message.Fields().ByName(protoreflect.Name(name))
+		jsonName, fieldName := string(field.JSONName()), string(field.Name())
+		raw, ok := fields[jsonName]
+		if jsonName != fieldName {
+			if alias, exists := fields[fieldName]; exists {
+				if ok {
+					return fmt.Errorf("Protobuf field %s was supplied more than once", name)
+				}
+				raw, ok = alias, true
+			}
+		}
+		if !ok || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			return fmt.Errorf("required Protobuf field %s is missing", name)
+		}
+	}
+	return nil
 }

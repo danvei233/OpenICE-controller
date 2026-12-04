@@ -25,10 +25,20 @@ type ContractProvider struct {
 
 type ContractView struct {
 	bundle.Contract
-	BuiltIn        bool               `json:"built_in"`
-	RoutePrefix    string             `json:"route_prefix"`
-	ActiveProvider string             `json:"active_provider,omitempty"`
-	Providers      []ContractProvider `json:"providers"`
+	BuiltIn        bool                            `json:"built_in"`
+	RoutePrefix    string                          `json:"route_prefix"`
+	ActiveProvider string                          `json:"active_provider,omitempty"`
+	Providers      []ContractProvider              `json:"providers"`
+	InputSchemas   map[string][]ContractInputField `json:"input_schemas,omitempty"`
+}
+
+type ContractInputField struct {
+	Name     string `json:"name"`
+	JSONName string `json:"json_name"`
+	Kind     string `json:"kind"`
+	Repeated bool   `json:"repeated,omitempty"`
+	Map      bool   `json:"map,omitempty"`
+	Required bool   `json:"required"`
 }
 
 func (m *Manager) Contracts() []ContractView {
@@ -45,7 +55,29 @@ func (m *Manager) Contracts() []ContractView {
 		contract := m.cs[name]
 		unique := contract.Unique()
 		contract.Exclusive = &unique
-		view := ContractView{Contract: contract, BuiltIn: contract.BuiltIn(), RoutePrefix: contract.RoutePrefix(), Providers: []ContractProvider{}}
+		view := ContractView{
+			Contract: contract, BuiltIn: contract.BuiltIn(), RoutePrefix: contract.RoutePrefix(),
+			Providers: []ContractProvider{}, InputSchemas: make(map[string][]ContractInputField),
+		}
+		for _, route := range contract.Routes {
+			method := m.cs.ProtoMethod([]string{name}, route.Proto)
+			if method == nil {
+				continue
+			}
+			required := make(map[string]bool, len(route.RequiredFields))
+			for _, field := range route.RequiredFields {
+				required[field] = true
+			}
+			fields := make([]ContractInputField, 0, method.Input().Fields().Len())
+			for i := 0; i < method.Input().Fields().Len(); i++ {
+				field := method.Input().Fields().Get(i)
+				fields = append(fields, ContractInputField{
+					Name: string(field.Name()), JSONName: field.JSONName(), Kind: field.Kind().String(),
+					Repeated: field.IsList(), Map: field.IsMap(), Required: required[string(field.Name())],
+				})
+			}
+			view.InputSchemas[route.Method+" "+route.Path] = fields
+		}
 		for _, item := range plugins {
 			manifest := item.archive.Manifest
 			if !slices.Contains(manifest.Types, name) {

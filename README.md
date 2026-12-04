@@ -61,6 +61,6 @@ go build -tags production,webkit2_41 -ldflags "-s -w" -o openice ./cmd/openice
 # 纯后端/系统浏览器版本
 go build -tags headless -o openice ./cmd/openice
 ```
-Air 读取根目录 .air.toml；开发时可运行 `air`，前端运行 `npm --prefix web run build`，构建完成后通知 Air 重建开发内核。内核就绪后，在项目根目录运行 `.\release\windows_amd64\openice.exe desktop --home .` 打开桌面；热重启会更换管理端口，重新打开桌面即可建立新会话。使用 PowerShell 7 执行 `./scripts/release.ps1`，可在当前平台重建完整发布包。运行真实集成测试时设置 `OPENICE_TEST_BUNDLES` 指向同时包含两个示例 ZIP 的绝对路径，再执行 `go test -count=1 -run TestRealPlugins ./internal/runtime`。沙箱测试使用两个真实子进程检查文件和网络权限。独立验收发布包使用 `python scripts/smoke_release.py 主程序路径 示例ZIP目录`。
+Air 读取根目录 .air.toml；开发时可运行 `air`，再运行 `npm --prefix web run dev` 并打开 `http://127.0.0.1:5173`。Vite 负责前端热更新，Go 文件改动由 Air 自动重建内核；开发界面经 Vite 代理到 Air 的 `127.0.0.1:18820` debug API。端口变更时可通过 `OPENICE_DEV_API` 指定代理目标。独立构建前端可运行 `npm --prefix web run build`，构建完成后通知 Air 重建开发内核。内核就绪后，在项目根目录运行 `.\release\windows_amd64\openice.exe desktop --home .` 打开桌面；热重启会更换管理端口，重新打开桌面即可建立新会话。使用 PowerShell 7 执行 `./scripts/release.ps1`，可在当前平台重建完整发布包。运行真实集成测试时设置 `OPENICE_TEST_BUNDLES` 指向同时包含两个示例 ZIP 的绝对路径，再执行 `go test -count=1 -run TestRealPlugins ./internal/runtime`。沙箱测试使用两个真实子进程检查文件和网络权限。独立验收发布包使用 `python scripts/smoke_release.py 主程序路径 示例ZIP目录`。
 
 浏览器管理会话同时校验 HttpOnly Cookie 和当前源的会话证明。运行时记住已启用插件包的 SHA-256；重启发现摘要变化时，保留数据和清单，等待明确启用新版本。

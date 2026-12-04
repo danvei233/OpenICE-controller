@@ -6,6 +6,8 @@ export type Log = {time: string; package: string; level: string; message: string
 export type Host = {debug: boolean; platform: string; version?: string};
 const proofKey = "openice.session.v1";
 function sessionHeaders(): Record<string,string> {
+  // Vite development proxies to the loopback kernel running with --debug.
+  if(import.meta.env.DEV && import.meta.env.VITE_OPENICE_DEBUG_API) return {};
   const proof=sessionStorage.getItem(proofKey);
   if(!proof) throw new Error("请从 OPENICE 启动器打开此工作区");
   return {"X-Openice-Session":proof};
@@ -44,6 +46,7 @@ export function stateLabel(p: Pick<Plugin, "status" | "enabled" | "error">) {
 }
 
 export async function startSession() {
+  if(import.meta.env.DEV && import.meta.env.VITE_OPENICE_DEBUG_API) return;
   const ticket = new URLSearchParams(location.hash.slice(1)).get("ticket");
   if (ticket) {
     // Remove the capability from browser history before rendering the page.

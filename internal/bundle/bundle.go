@@ -16,6 +16,7 @@ import (
 	"github.com/go-playground/validator/v10"
 	"io"
 	"io/fs"
+	"net/http"
 	contracts "openice/Interface"
 	"openice/sdk"
 	"os"
@@ -166,6 +167,15 @@ func validateRoutes(routes []sdk.Route) (map[string]bool, error) {
 		key := r.Method + " " + r.Path
 		if seen[key] || !methods[r.Method] || !strings.HasPrefix(r.Path, "/") || path.Clean(r.Path) != r.Path || strings.ContainsAny(r.Path, "?#\\%\r\n") {
 			return nil, fmt.Errorf("invalid or duplicate route %s", key)
+		}
+		if r.InputLocation != "" && r.InputLocation != "body" && r.InputLocation != "query" {
+			return nil, fmt.Errorf("invalid Protobuf input location for %s", key)
+		}
+		if r.Proto == nil && (r.InputLocation != "" || len(r.RequiredFields) != 0) {
+			return nil, fmt.Errorf("Protobuf input rules require a Protobuf signature for %s", key)
+		}
+		if r.InputLocation == "body" && r.Method != http.MethodPost {
+			return nil, fmt.Errorf("Protobuf body binding requires a POST route: %s", key)
 		}
 		seen[key] = true
 	}

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -77,5 +79,38 @@ func TestProtoPOSTRequiresTypedRegistration(t *testing.T) {
 	}
 	if err := verify(typed, m); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestProtoQueryRouteBindsPartialQuery(t *testing.T) {
+	method := lookupv1.File_vm_lookup_proto.Services().ByName("VMDirectory").Methods().ByName("Lookup")
+	sig := Signature(method)
+	const path = "/vms/lookup"
+	manifest := Manifest{Routes: []Route{{
+		Method: http.MethodGet, Path: path, Proto: &sig, InputLocation: "query",
+	}}}
+	app := &App{router: gin.New()}
+	if err := HandleProtoQuery(app, http.MethodGet, path, method,
+		func(_ context.Context, in *lookupv1.LookupRequest) (*lookupv1.LookupResponse, error) {
+			return &lookupv1.LookupResponse{VmId: in.GetVmId(), RequestId: in.GetRequestId()}, nil
+		}); err != nil {
+		t.Fatal(err)
+	}
+	if err := verify(app, manifest); err != nil {
+		t.Fatal(err)
+	}
+
+	request := httptest.NewRequest(http.MethodGet, path+"?vmId=backup-node", nil)
+	response := httptest.NewRecorder()
+	app.router.ServeHTTP(response, request)
+	if response.Code != http.StatusOK || response.Body.String() != `{"vmId":"backup-node"}` {
+		t.Fatalf("unexpected partial query response: %d %s", response.Code, response.Body)
+	}
+
+	request = httptest.NewRequest(http.MethodGet, path+"?requestId=1", nil)
+	response = httptest.NewRecorder()
+	app.router.ServeHTTP(response, request)
+	if response.Code != http.StatusOK || response.Body.String() != `{"requestId":"1"}` {
+		t.Fatalf("unexpected partial query response: %d %s", response.Code, response.Body)
 	}
 }

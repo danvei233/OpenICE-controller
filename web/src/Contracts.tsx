@@ -3,6 +3,7 @@ import { ArrowUpRight, Braces, ChevronRight, FileCheck2, Pencil, Plus, Route, Tr
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
@@ -11,7 +12,8 @@ import type { EndpointDocs, PluginTab } from "./model";
 import "./contracts.css";
 
 type ProtoSignature = { method: string; sha256: string };
-type ContractRoute = { method: string; path: string; docs?: EndpointDocs; proto?: ProtoSignature };
+type ProtoInputField = { name: string; json_name: string; kind: string; repeated?: boolean; map?: boolean; required: boolean };
+type ContractRoute = { method: string; path: string; docs?: EndpointDocs; proto?: ProtoSignature; input_location?: string; required_fields?: string[] };
 type Provider = Pick<Plugin, "package" | "name" | "status" | "enabled">;
 type Contract = {
   name: string;
@@ -21,6 +23,7 @@ type Contract = {
   functions: string[] | null;
   proto_descriptor?: string;
   proto_functions?: Record<string, ProtoSignature>;
+  input_schemas?: Record<string, ProtoInputField[]>;
   unique: boolean;
   built_in: boolean;
   route_prefix: string;
@@ -40,6 +43,12 @@ function ContractEditor({ editor, close, saved }: {
   const [prefix, setPrefix] = useState(contract?.prefix ?? "");
   const [unique, setUnique] = useState(contract?.unique ?? true);
   const [routes, setRoutes] = useState(contract?.routes?.map(r => `${r.method} ${r.path}`).join("\n") ?? "");
+  const [routeRules, setRouteRules] = useState<Record<string, { location: string; required: string[] }>>(() =>
+    Object.fromEntries((contract?.routes ?? []).filter(route => route.proto).map(route => [
+      `${route.method} ${route.path}`,
+      { location: route.input_location || "body", required: route.required_fields ?? [] },
+    ]))
+  );
   const [functions, setFunctions] = useState(contract?.functions?.join("\n") ?? "");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -59,7 +68,9 @@ function ContractEditor({ editor, close, saved }: {
         if (!match) throw new Error(`路由格式有误：${line}。请填写 HTTP 方法和路径，例如 GET /vms。`);
         const [, method, path] = match;
         const previous = contract?.routes?.find(r => r.method === method && r.path === path);
-        return previous ?? { method, path };
+        if (!previous?.proto) return previous ?? { method, path };
+        const rule = routeRules[`${method} ${path}`] ?? { location: previous.input_location || "body", required: previous.required_fields ?? [] };
+        return { ...previous, input_location: rule.location, required_fields: rule.required };
       });
       const requiredFunctions = lines(functions);
       const protoFunctions = Object.fromEntries(
@@ -106,6 +117,38 @@ function ContractEditor({ editor, close, saved }: {
             <label htmlFor="contract-routes">必需路由</label>
             <Textarea id="contract-routes" rows={4} spellCheck={false} value={routes} onChange={e => setRoutes(e.target.value)} placeholder={"GET /vms\nPOST /vms/:id/power"} />
             <p className="muted">每行一条，使用「HTTP 方法 + 插件路由路径」。</p>
+            {!!contract?.routes?.some(route => route.proto) && <section className="contract-proto-editor" aria-label="Protobuf 输入规则">
+              <h3>Protobuf 输入规则</h3>
+              <p className="muted">必填字段由内核在转发前检查；未选中的字段可省略。</p>
+              {contract.routes.filter(route => route.proto).map(route => {
+                const key = `${route.method} ${route.path}`;
+                const schema = contract.input_schemas?.[key] ?? [];
+                const rule = routeRules[key] ?? { location: route.input_location || "body", required: route.required_fields ?? [] };
+                return <div className="contract-proto-route" key={key}>
+                  <header><Badge variant="outline">{route.method}</Badge><code>{route.path}</code></header>
+                  <label>输入位置</label>
+                  <NativeSelect value={rule.location} onChange={event => setRouteRules(current => ({
+                    ...current, [key]: { ...rule, location: event.target.value },
+                  }))}>
+                    <NativeSelectOption value="body" disabled={route.method !== "POST"}>JSON 正文{route.method !== "POST" ? "（仅 POST）" : ""}</NativeSelectOption>
+                    <NativeSelectOption value="query">URL query</NativeSelectOption>
+                  </NativeSelect>
+                  {schema.map(field => {
+                    const required = rule.required.includes(field.name);
+                    return <div className="contract-proto-field" key={field.name}>
+                      <div><code>{field.json_name}</code><small>{field.kind}{field.repeated ? " · repeated" : field.map ? " · map" : ""}</small></div>
+                      <span>必填</span>
+                      <Switch aria-label={`${field.json_name} 必填`} checked={required} onCheckedChange={checked => setRouteRules(current => {
+                        const next = current[key] ?? rule;
+                        const values = new Set(next.required);
+                        if (checked) values.add(field.name); else values.delete(field.name);
+                        return { ...current, [key]: { ...next, required: [...values] } };
+                      })} />
+                    </div>;
+                  })}
+                </div>;
+              })}
+            </section>}
             <label htmlFor="contract-functions">必需函数</label>
             <Textarea id="contract-functions" rows={3} spellCheck={false} value={functions} onChange={e => setFunctions(e.target.value)} placeholder={"list_vms\npower_vm"} />
             <p className="muted">每行填写一个注册函数名。</p>
@@ -205,6 +248,8 @@ export function Contracts({ selected, select, openPlugin, plugins, refreshPlugin
             {!!current.routes?.length ? <ul>{current.routes.map(r => <li key={r.method + r.path}>
               <Badge variant="outline">{r.method}</Badge><code>{current.route_prefix + r.path}</code>
               {r.proto && <Badge variant="secondary" title={r.proto.method}>Protobuf</Badge>}
+              {r.proto && <Badge variant="outline">{(r.input_location || "body") === "query" ? "URL query" : "JSON 正文"}</Badge>}
+              {!!r.required_fields?.length && <small className="muted">必填：{r.required_fields.join(", ")}</small>}
             </li>)}</ul> : <p className="muted">此契约未声明 HTTP 路由。</p>}
           </section>
           <section className="panel contract-section">

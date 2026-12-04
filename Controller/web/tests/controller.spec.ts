@@ -16,9 +16,10 @@ async function fixture(page: Page, signedIn = true) {
     requests.push({path,method,data});
     const json = (value: unknown, status = 200) => route.fulfill({status,json:value});
     if (path === 'session') {
-      if (method === 'POST' && data.token === 'controller-token') authenticated = true;
+      if (method === 'POST' && data.username === 'admin' && data.password === 'change-me') authenticated = true;
       if (method === 'DELETE') authenticated = false;
       if (method === 'DELETE' || (method === 'POST' && authenticated)) return route.fulfill({status:204});
+      if (method === 'POST') return json({error:{message:'账号或密码错误',code:'UNAUTHENTICATED'}},401);
       return authenticated ? json({authenticated:true}) : json({error:{message:'需要登录',code:'unauthorized'}},401);
     }
     if (path === 'agents') return json([node]);
@@ -50,10 +51,20 @@ async function fixture(page: Page, signedIn = true) {
 test('登录后按分组查看节点，并修改分组和自由标签', async ({page}) => {
   const requests = await fixture(page, false);
   await page.goto('/');
-  await page.getByLabel('Controller 访问令牌').fill('controller-token');
-  await page.getByRole('button',{name:'登录工作台'}).click();
+  await expect(page.getByRole('heading',{name:'虚拟化管理平台'})).toBeVisible();
+  await page.getByLabel('账号',{exact:true}).fill('admin');
+  const password=page.getByLabel('密码',{exact:true});
+  await password.fill('incorrect');
+  await page.getByRole('button',{name:'登录'}).click();
+  await expect(page.getByRole('alert')).toHaveText('账号或密码错误');
+  await password.fill('change-me');
+  await page.getByRole('button',{name:'显示密码'}).click();
+  await expect(password).toHaveAttribute('type','text');
+  await page.getByRole('button',{name:'隐藏密码'}).click();
+  await expect(password).toHaveAttribute('type','password');
+  await page.getByRole('button',{name:'登录'}).click();
   await expect(page.getByRole('heading',{name:'运行总览'})).toBeVisible();
-  await page.getByRole('link',{name:'节点清单'}).click();
+  await page.getByRole('link',{name:'宿主机',exact:true}).click();
   await page.getByRole('button',{name:'收起 总部'}).click();
   await expect(page.getByRole('button',{name:'北区 1',exact:true})).toHaveCount(0);
   await page.getByRole('button',{name:'展开 总部'}).click();
@@ -105,7 +116,8 @@ test('电源路由关闭时仍可查看模拟虚拟机列表', async ({page}) =>
     {package:'com.example.presentation',method:'GET',path:'/p/com.example.presentation/vms',enabled:true,available:true},
     {package:'com.example.presentation',method:'POST',path:'/p/com.example.presentation/vms/:id/power',enabled:false,available:false},
   ]}));
-  await page.goto('/#/nodes/edge/vms');
+  await page.goto('/#/nodes/edge');
+  await expect(page.getByRole('tab',{name:'虚拟机'})).toHaveAttribute('aria-selected','true');
   await expect(page.getByText('BACKUP-NODE-01')).toBeVisible();
   await expect(page.getByText('电源操作未开放')).toBeVisible();
   await expect(page.getByRole('button',{name:'开机 BACKUP-NODE-01'})).toHaveCount(0);
@@ -119,7 +131,7 @@ test('窄屏导航、深色主题和删除冲突均可用', async ({page}, info)
   await page.getByRole('button',{name:'启用深色主题'}).click();
   await expect(page.locator('html')).toHaveClass('dark');
   await page.getByRole('button',{name:'切换侧边导航'}).click();
-  await page.getByRole('link',{name:'节点清单',exact:true}).click();
+  await page.getByRole('link',{name:'宿主机',exact:true}).click();
   await page.getByRole('button',{name:'总部 1',exact:true}).click();
   await page.getByRole('button',{name:'删除分组',exact:true}).click();
   const dialog=page.getByRole('dialog');

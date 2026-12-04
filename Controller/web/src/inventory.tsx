@@ -105,7 +105,7 @@ export function Inventory({agents,groups,pending,error,groupError,reload}:Fleet)
   }
   const sliceTitle=group?.name ?? (selected===ungrouped ? '未分组' : '所有节点');
   return <>
-    <PageHeading title="节点清单" description="查看节点连接状态、分组和标签，进入节点维护插件与接口。" actions={<><Refresh pending={pending} onClick={reload}/><Button onClick={()=>setEdit({group:group?.id})}><Plus/>添加节点</Button></>}/>
+    <PageHeading title="宿主机" description="按分组和标签管理接入的 Agent，查看连接状态和虚拟机。" actions={<><Refresh pending={pending} onClick={reload}/><Button onClick={()=>setEdit({group:group?.id})}><Plus/>添加宿主机</Button></>}/>
     {notice && <Notice>{notice}</Notice>}
     <div className="inventory-grid">
       <Panel title="节点分组" actions={<Button variant="ghost" size="icon-sm" title="新建分组" aria-label="新建分组" onClick={()=>setManage({parent:group?.id})}><FolderPlus/></Button>} className="groups-panel">

@@ -36,11 +36,13 @@ type Server struct {
 	svc        *application.Service
 	plugins    Plugins
 	auth       *sessions
+	loginRules BrowserLogin
+	attempts   *loginAttempts
 	validation *validator.Validate
 }
 
-func New(svc *application.Service, pluginHost Plugins, adminToken, machineToken string, assets fs.FS) *gin.Engine {
-	h := &Server{svc: svc, plugins: pluginHost, auth: newSessions(adminToken, machineToken), validation: validator.New(validator.WithRequiredStructEnabled())}
+func New(svc *application.Service, pluginHost Plugins, login BrowserLogin, machineToken string, assets fs.FS) *gin.Engine {
+	h := &Server{svc: svc, plugins: pluginHost, auth: newSessions(machineToken), loginRules: login, attempts: newLoginAttempts(), validation: validator.New(validator.WithRequiredStructEnabled())}
 	router := gin.New()
 	router.ContextWithFallback = true
 	_ = router.SetTrustedProxies(nil)
@@ -206,18 +208,36 @@ func (h *Server) read(c *gin.Context, value any, limit int64) bool {
 	return true
 }
 func (h *Server) login(c *gin.Context) {
-	if !sameOrigin(c.Request) {
+	if !sameOrigin(c.Request) || (h.loginRules.LoopbackOnly && !loopbackHost(c.Request.Host)) {
 		problem(c, 403, "ORIGIN_REJECTED", "浏览器请求来源不匹配")
 		return
 	}
 	var q struct {
-		Token string `json:"token" validate:"required,len=64"`
+		Username string `json:"username" validate:"required,max=64"`
+		Password string `json:"password" validate:"required,max=256"`
 	}
 	if !h.read(c, &q, 2048) {
 		return
 	}
-	if !h.auth.issue(c, q.Token) {
-		problem(c, 401, "UNAUTHENTICATED", "主控登录令牌无效")
+	if !h.attempts.allow(c.ClientIP(), time.Now()) {
+		c.Header("Retry-After", "60")
+		problem(c, 429, "LOGIN_RATE_LIMITED", "登录尝试过多，请稍后再试")
+		return
+	}
+	select {
+	case h.attempts.verifications <- struct{}{}:
+		defer func() { <-h.attempts.verifications }()
+	default:
+		c.Header("Retry-After", "1")
+		problem(c, 429, "LOGIN_BUSY", "登录请求繁忙，请稍后再试")
+		return
+	}
+	if h.loginRules.Verify == nil || !h.loginRules.Verify(q.Username, q.Password) {
+		problem(c, 401, "UNAUTHENTICATED", "账号或密码错误")
+		return
+	}
+	if !h.auth.issue(c) {
+		problem(c, 503, "SESSION_LIMIT", "当前会话数已满，请稍后再试")
 		return
 	}
 	c.Status(204)

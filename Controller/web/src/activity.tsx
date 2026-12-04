@@ -27,17 +27,17 @@ export function Overview({agents,groups,pending,error,groupError,reload}:Fleet) 
   const awaiting=agents.length-online-issues;
   const jobs=tasks.data??[];
   const summaries=[
-    {title:'受管节点', count:agents.length, icon:Server, note:`${groups.length} 个自定义分组`,tone:'neutral'},
-    {title:'在线节点', count:online, icon:CircleCheck,note:agents.length?`${Math.round(online/agents.length*100)}% 节点在线`:'等待接入节点',tone:'good'},
+    {title:'受管宿主机', count:agents.length, icon:Server, note:`${groups.length} 个自定义分组`,tone:'neutral'},
+    {title:'在线宿主机', count:online, icon:CircleCheck,note:agents.length?`${Math.round(online/agents.length*100)}% 宿主机在线`:'等待接入宿主机',tone:'good'},
     {title:'连接异常', count:issues, icon:CircleMinus,note:awaiting?`${awaiting} 台等待检查`:'已覆盖所有受管节点',tone:'danger'},
     {title:'进行中任务', count:jobs.filter(t=>runningTask(t.status)).length, icon:Activity,note:'排队与执行中的操作',tone:'info'},
   ];
   return <>
-    <PageHeading title="运行总览" description="集中查看 Agent 节点的连接状态与最近运维活动。" actions={<><Refresh pending={pending||tasks.pending} onClick={()=>{reload();tasks.reload();}}/><Button asChild><a href="#/nodes">管理节点<ArrowRight/></a></Button></>}/>
+    <PageHeading title="运行总览" description="查看虚拟化环境的宿主机状态与近期运维活动。" actions={<><Refresh pending={pending||tasks.pending} onClick={()=>{reload();tasks.reload();}}/><Button asChild><a href="#/nodes">管理宿主机<ArrowRight/></a></Button></>}/>
     {error!==undefined&&<Problem error={error} retry={reload}/>}{groupError!==undefined&&<Problem error={groupError} retry={reload}/>}
     <div className="metrics" aria-label="运行指标">{summaries.map(({title,count,icon:Icon,note,tone},i)=><section key={title} className="metric"><div className="metric-top"><h2>{title}</h2><span className={`metric-icon metric-${tone}`}><Icon size={17}/></span></div><strong>{(i===3 ? tasks.pending&&!tasks.data : pending&&!agents.length) ? '—':count}</strong><p>{note}</p></section>)}</div>
     <div className="overview-grid">
-      <Panel title="节点概况" description="最近建立连接的 Agent 节点" actions={<Button variant="ghost" size="sm" asChild><a href="#/nodes">查看清单<ArrowUpRight/></a></Button>}>
+      <Panel title="宿主机概况" description="最近建立连接的 Agent" actions={<Button variant="ghost" size="sm" asChild><a href="#/nodes">查看清单<ArrowUpRight/></a></Button>}>
         {pending&&!agents.length?<Loading/>:agents.length?<Table><TableHeader><TableRow><TableHead>节点</TableHead><TableHead>连接状态</TableHead><TableHead>最近连接</TableHead></TableRow></TableHeader><TableBody>{newest(agents,a=>a.last_seen??'').slice(0,6).map(a=><TableRow key={a.id}><TableCell><div className="stack-inline"><span className="entity-icon"><Server size={15}/></span><div><a className="entity-title" href={`#/nodes/${segment(a.id)}`}>{a.name}</a><div className="cell-note">{groupName(groups,a.group_id)}</div></div></div></TableCell><TableCell><Status value={a.status}/></TableCell><TableCell className="time"><DateCell raw={a.last_seen} text={formatTime(a.last_seen)}/></TableCell></TableRow>)}</TableBody></Table>:<Empty title="尚未接入节点" detail="在节点清单中添加 Agent，开始集中监控和维护。" action={<Button asChild variant="outline" size="sm"><a href="#/nodes">打开节点清单<ArrowRight/></a></Button>}/>}
       </Panel>
       <Panel title="最近任务" description="插件、路由和模拟虚拟机操作" actions={<Button variant="ghost" size="sm" asChild><a href="#/activity/tasks">查看任务<ArrowUpRight/></a></Button>}>

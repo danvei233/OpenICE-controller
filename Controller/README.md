@@ -13,14 +13,14 @@ go build -o Controller/controller ./Controller/cmd/controller
 ./Controller/controller serve --listen 127.0.0.1:18830 --home ./Controller/.local
 ```
 
-浏览器访问 `http://127.0.0.1:18830/`。管理员令牌位于 `<home>/data/private/controller-admin.key`。机器接口使用单独的 `<home>/data/private/controller-api.key`，请求头为 `Authorization: Bearer <key>`。远程监听时传入 `--tls-cert`、`--tls-key`；业务 API 始终需要鉴权。`--no-web` 可仅提供 API；`--probe-interval 30s` 可调整后台探测频率，`0s` 关闭周期探测。
+浏览器访问 `http://127.0.0.1:18830/`。本机默认使用账号 `admin`、密码 `change-me`。设置环境变量 `OPENICE_CONTROLLER_PASSWORD` 可更换密码；远程监听必须设置不同的密码，并传入 `--tls-cert`、`--tls-key`。机器接口继续使用 `<home>/data/private/controller-api.key`，请求头为 `Authorization: Bearer <key>`。`--no-web` 可仅提供 API；`--probe-interval 30s` 可调整后台探测频率，`0s` 关闭周期探测。
 
 前端热更新：`npm --prefix Controller/web run dev`，打开 `http://127.0.0.1:5174/`。Vite 代理向 `127.0.0.1:18830`。从 `Controller/` 执行 `air` 可热重载后端。Controller 源码构建使用同一仓库的 `../Agent`。
 
 ## 接入 Agent
 
 1. 在节点机器执行 `openice serve --home <agent-home> --listen <ip>:18820 --tls-cert <cert.pem> --tls-key <key.pem>`。证书需覆盖主控填写的域名或 IP。
-2. 在主控「Agent 节点」新增节点，填入 HTTPS 地址和 Agent 的 `<agent-home>/data/private/admin.key`。私有 CA 时粘贴 CA PEM；公共 CA 可留空。
+2. 在主控「宿主机」新增节点，填入 HTTPS 地址和 Agent 的 `<agent-home>/data/private/admin.key`。私有 CA 时粘贴 CA PEM；公共 CA 可留空。
 3. 测试连接并查看节点目录。更改配置、插件状态或路由开关后，在任务页查看结果。
 
 连接密钥和排队操作的正文加密保存。备份主控时，同时保管数据库与 `controller-seal.key`。运行中断且结果待确认的写操作会标为「待核对」，可检查 Agent 的实际状态。Echo 工作台启用后有明确标为模拟的 VM 演示；真实虚拟化、端口映射、MySQL/PostgreSQL 联合验收和动态主题安排在后续里程碑。

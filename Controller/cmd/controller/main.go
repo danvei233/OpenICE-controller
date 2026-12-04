@@ -23,6 +23,7 @@ import (
 	"github.com/danvei233/OpenICE-controller/Controller/internal/delivery/httpapi"
 	"github.com/danvei233/OpenICE-controller/Controller/internal/domain"
 	"github.com/danvei233/OpenICE-controller/Controller/internal/infrastructure/agenthttp"
+	"github.com/danvei233/OpenICE-controller/Controller/internal/infrastructure/localauth"
 	"github.com/danvei233/OpenICE-controller/Controller/internal/infrastructure/store"
 	"github.com/danvei233/OpenICE-controller/Controller/web"
 	"github.com/gin-gonic/gin"
@@ -73,8 +74,21 @@ func run(args []string) error {
 	if (*cert == "") != (*key == "") {
 		return errors.New("provide both --tls-cert and --tls-key")
 	}
-	if !net.ParseIP(address).IsLoopback() && !tlsEnabled {
+	loopback := net.ParseIP(address).IsLoopback()
+	if !loopback && !tlsEnabled {
 		return errors.New("non-loopback Controller listener requires TLS")
+	}
+	password := os.Getenv("OPENICE_CONTROLLER_PASSWORD")
+	if password == "" {
+		password = localauth.DefaultPassword
+	}
+	defaultPassword := password == localauth.DefaultPassword
+	if !loopback && defaultPassword {
+		return errors.New("non-loopback Controller listener requires a custom OPENICE_CONTROLLER_PASSWORD")
+	}
+	admin, err := localauth.New(password)
+	if err != nil {
+		return err
 	}
 	if tlsEnabled {
 		if _, err := tls.LoadX509KeyPair(*cert, *key); err != nil {
@@ -106,10 +120,6 @@ func run(args []string) error {
 		return errors.New("runtime already running")
 	}
 	defer lock.Unlock()
-	admin, err := secretFile(filepath.Join(private, "controller-admin.key"))
-	if err != nil {
-		return err
-	}
 	machine, err := secretFile(filepath.Join(private, "controller-api.key"))
 	if err != nil {
 		return err
@@ -156,14 +166,13 @@ func run(args []string) error {
 	if *noWeb {
 		assets = nil
 	}
-	httpSrv := &http.Server{Handler: httpapi.New(svc, host, admin, machine, assets), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 25 * time.Second, WriteTimeout: 35 * time.Second, IdleTimeout: 45 * time.Second, MaxHeaderBytes: 32 << 10, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12}, BaseContext: func(net.Listener) context.Context { return ctx }}
+	httpSrv := &http.Server{Handler: httpapi.New(svc, host, httpapi.BrowserLogin{Verify: admin.Verify, LoopbackOnly: defaultPassword}, machine, assets), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 25 * time.Second, WriteTimeout: 35 * time.Second, IdleTimeout: 45 * time.Second, MaxHeaderBytes: 32 << 10, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12}, BaseContext: func(net.Listener) context.Context { return ctx }}
 	done := make(chan error, 1)
 	scheme := "http"
 	if tlsEnabled {
 		scheme = "https"
 	}
 	log.Printf("OPENICE Controller listening on %s://%s", scheme, listener.Addr())
-	log.Printf("Administrator token file: %s", filepath.Join(private, "controller-admin.key"))
 	go func() {
 		if tlsEnabled {
 			done <- httpSrv.ServeTLS(listener, *cert, *key)

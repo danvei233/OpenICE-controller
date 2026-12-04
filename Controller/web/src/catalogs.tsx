@@ -6,12 +6,13 @@ import { NativeSelect } from '@/components/ui/native-select';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { APIError, api, contains, formatTime, pluginPath, rawRoute, segment, useResource, type Capability, type Contract, type Docs, type Log, type Plugin, type Route, type Task, type VM } from './api';
+import { APIError, api, contains, formatTime, pluginPath, rawRoute, segment, useResource, type APIClient, type Capability, type Contract, type Docs, type Log, type Plugin, type Route, type Task, type VM } from './api';
+import { vmHref } from './workspace-tabs';
 import { DateCell, Empty, Field, FormSheet, Loading, Notice, Panel, Problem, Refresh, SearchBox, Status, TaskLink } from './ui';
 
 type PendingJob = {id:string;label:string;onFinish?:()=>void};
 const taskInProgress = (status:string) => ['queued','running','pending','accepted'].includes(status);
-export function useJobs() {
+export function useJobs(client:APIClient=api,taskPrefix='tasks') {
   const current=useRef(new Set<string>());
   const [busy,setBusy]=useState<Set<string>>(new Set()), [feedback,setFeedback]=useState<{id?:string;error?:unknown;label?:string}>();
   const [pending,setPending]=useState<Map<string,PendingJob>>(new Map());
@@ -24,7 +25,7 @@ export function useJobs() {
       reading=true;
       try {
         const results=await Promise.allSettled([...pending].map(async ([key,entry])=>{
-          const task=await api<Task>(`tasks/${segment(entry.id)}`,'GET',undefined,controller.signal);
+          const task=await client<Task>(`${taskPrefix}/${segment(entry.id)}`,'GET',undefined,controller.signal);
           return {key,entry,task};
         }));
         if(controller.signal.aborted)return;
@@ -44,14 +45,14 @@ export function useJobs() {
     void read();
     const timer=window.setInterval(()=>void read(),1400);
     return ()=>{window.clearInterval(timer);controller.abort();};
-  },[pending]);
+  },[pending,client,taskPrefix]);
   async function send(key:string,path:string,method:string,body:unknown,label:string,onFinish?:()=>void) {
     if(current.current.has(key)) return;
     current.current.add(key);setBusy(new Set(current.current));
     setFeedback(undefined);
     let track=false;
     try {
-      const task=await api<Task|undefined>(path,method,body);
+      const task=await client<Task|undefined>(path,method,body);
       track=!!task?.id&&taskInProgress(task.status);
       if(track&&task) setPending(previous=>new Map(previous).set(key,{id:task.id,label,onFinish}));
       if(!track)onFinish?.();
@@ -63,11 +64,11 @@ export function useJobs() {
   return {busy,feedback,send};
 }
 type Jobs=ReturnType<typeof useJobs>;
-export function JobNotice({jobs}:{jobs:Jobs}) {
+export function JobNotice({jobs,taskLink=true}:{jobs:Jobs;taskLink?:boolean}) {
   const result=jobs.feedback;
-  if (result?.error!==undefined) return <Problem error={result.error} actions={result.id&&<TaskLink id={result.id}/>}/>;
+  if (result?.error!==undefined) return <Problem error={result.error} actions={taskLink&&result.id&&<TaskLink id={result.id}/>}/>;
   if (!result?.label) return null;
-  return <Notice>{result.label} {result.id && <TaskLink id={result.id}/>}</Notice>;
+  return <Notice>{result.label} {taskLink && result.id && <TaskLink id={result.id}/>}</Notice>;
 }
 
 function JSONView({value}:{value:unknown}) {
@@ -164,9 +165,9 @@ export function Logs({base}:{base:string}) {
   </Panel>;
 }
 
-const powerActions:Record<string,string>={start:'开机',shutdown:'关机',restart:'重启',pause:'暂停',resume:'恢复',power_off:'强制关机'};
+export const powerActions:Record<string,string>={start:'开机',shutdown:'关机',restart:'重启',pause:'暂停',resume:'恢复',power_off:'强制关机'};
 const powerByState:Record<string,string[]>={off:['start'],running:['shutdown','restart','pause','power_off'],paused:['resume','power_off']};
-export function Machines({base,jobs,pluginsHref}:{base:string;jobs:Jobs;pluginsHref:string}) {
+export function Machines({base,jobs,pluginsHref,nodeID}:{base:string;jobs:Jobs;pluginsHref:string;nodeID:string}) {
   const resource=useResource<VM[]>(`${base}/vms`,8000);
   const routes=useResource<Route[]>(`${base}/routes`,8000);
   const [confirm,setConfirm]=useState<{vm:VM;action:string}>();
@@ -176,7 +177,7 @@ export function Machines({base,jobs,pluginsHref}:{base:string;jobs:Jobs;pluginsH
   const refresh=()=>{resource.reload();routes.reload();};
   return <><Panel title="虚拟机" description={rows.length?'当前实例由 Echo Lab 提供，电源操作为模拟。':'查看此宿主机提供的虚拟机清单。'} actions={<Refresh pending={resource.pending||routes.pending} onClick={refresh}/>}>
     {resource.error!==undefined&&!unavailable&&<Problem error={resource.error} retry={resource.reload}/>}
-    {resource.pending&&resource.data===undefined?<Loading/>:rows.length?<Table><TableHeader><TableRow><TableHead>虚拟机</TableHead><TableHead>状态</TableHead><TableHead>资源规格</TableHead><TableHead className="text-right">电源操作</TableHead></TableRow></TableHeader><TableBody>{rows.map(vm=><TableRow key={vm.id}><TableCell><div className="stack-inline"><span className="entity-icon"><Monitor size={16}/></span><div><strong>{vm.name}</strong><div className="cell-note">{vm.os}</div></div></div></TableCell><TableCell><Status value={vm.state}/></TableCell><TableCell>{vm.vcpu} vCPU · {vm.memory_gib} GiB · {vm.disk_gib} GiB</TableCell><TableCell>{powerAvailable?<div className="actions justify-end">{(powerByState[vm.state]??[]).map(action=><Button key={action} size="sm" variant="outline" aria-label={`${powerActions[action]} ${vm.name}`} disabled={jobs.busy.has(`vm:${vm.id}`)} onClick={()=>setConfirm({vm,action})}>{powerActions[action]}</Button>)}</div>:<div className="cell-note text-right">{routes.pending?'检查可用性…':'电源操作未开放'}</div>}</TableCell></TableRow>)}</TableBody></Table>:<Empty title={unavailable?'宿主机尚未提供虚拟机清单':'暂无虚拟机'} detail={unavailable?'可在宿主机的插件页启用 Echo 工作台，查看模拟实例。':undefined} action={unavailable&&<Button asChild variant="outline" size="sm"><a href={pluginsHref}>打开宿主机插件</a></Button>}/>}
+    {resource.pending&&resource.data===undefined?<Loading/>:rows.length?<Table><TableHeader><TableRow><TableHead>虚拟机</TableHead><TableHead>状态</TableHead><TableHead>资源规格</TableHead><TableHead className="text-right">电源操作</TableHead><TableHead className="text-right">控制台</TableHead></TableRow></TableHeader><TableBody>{rows.map(vm=><TableRow key={vm.id}><TableCell><div className="stack-inline"><span className="entity-icon"><Monitor size={16}/></span><div><strong>{vm.name}</strong><div className="cell-note">{vm.os}</div></div></div></TableCell><TableCell><Status value={vm.state}/></TableCell><TableCell>{vm.vcpu} vCPU · {vm.memory_gib} GiB · {vm.disk_gib} GiB</TableCell><TableCell>{powerAvailable?<div className="actions justify-end">{(powerByState[vm.state]??[]).map(action=><Button key={action} size="sm" variant="outline" aria-label={`${powerActions[action]} ${vm.name}`} disabled={jobs.busy.has(`vm:${vm.id}`)} onClick={()=>setConfirm({vm,action})}>{powerActions[action]}</Button>)}</div>:<div className="cell-note text-right">{routes.pending?'检查可用性…':'电源操作未开放'}</div>}</TableCell><TableCell className="text-right"><Button asChild size="sm" variant="outline"><a href={vmHref(nodeID,vm.id)} aria-label={`管理 ${vm.name}`}><Monitor/>管理</a></Button></TableCell></TableRow>)}</TableBody></Table>:<Empty title={unavailable?'宿主机尚未提供虚拟机清单':'暂无虚拟机'} detail={unavailable?'可在宿主机的插件页启用 Echo 工作台，查看模拟实例。':undefined} action={unavailable&&<Button asChild variant="outline" size="sm"><a href={pluginsHref}>打开宿主机插件</a></Button>}/>}
   </Panel>{confirm&&<FormSheet title={`${powerActions[confirm.action]} ${confirm.vm.name}`} description="提交 Echo Lab 模拟电源操作。可在任务与审计查看结果。" confirm={powerActions[confirm.action]} destructive={['power_off','shutdown'].includes(confirm.action)} close={()=>setConfirm(undefined)} submit={async()=>{if(!powerAvailable)throw new Error('电源操作未开放。');await jobs.send(`vm:${confirm.vm.id}`,`${base}/vms/${segment(confirm.vm.id)}/power`,'POST',{action:confirm.action},powerActions[confirm.action],refresh);}}/>}</>;
 }
 

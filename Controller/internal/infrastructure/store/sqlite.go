@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -221,12 +222,22 @@ func (s *Store) CreateTask(ctx context.Context, t domain.Task, a domain.Audit) e
 		if n.Revision != t.Revision {
 			return domain.ErrConflict
 		}
+		active := []string{domain.Queued, domain.Running}
+		if t.Kind == "vm.power" {
+			var pending int64
+			if err := db.Model(&taskRow{}).Where("agent_id = ? AND kind = ? AND target = ? AND status IN ?", t.AgentID, t.Kind, t.Target, active).Count(&pending).Error; err != nil {
+				return err
+			}
+			if pending > 0 {
+				return fmt.Errorf("%w: 此虚拟机已有电源任务在执行或排队", domain.ErrConflict)
+			}
+		}
 		var queued int64
-		if err := db.Model(&taskRow{}).Where("status IN ?", []string{domain.Queued, domain.Running}).Count(&queued).Error; err != nil {
+		if err := db.Model(&taskRow{}).Where("status IN ?", active).Count(&queued).Error; err != nil {
 			return err
 		}
-		if queued >= 512 {
-			return fmt.Errorf("%w: 任务队列已满", domain.ErrConflict)
+		if queued >= 512 || (strings.HasPrefix(t.Actor, "console:") && queued >= 384) {
+			return fmt.Errorf("%w: 任务队列繁忙，请稍后再试", domain.ErrConflict)
 		}
 		r := taskRow{ID: t.ID, AgentID: t.AgentID, Kind: t.Kind, Target: t.Target, Status: t.Status, CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt, Actor: t.Actor, Revision: t.Revision, Payload: s.seal("task", t.ID, t.Payload)}
 		if err := db.Create(&r).Error; err != nil {

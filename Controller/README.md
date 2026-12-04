@@ -25,6 +25,14 @@ go build -o Controller/controller ./Controller/cmd/controller
 
 连接密钥和排队操作的正文加密保存。备份主控时，同时保管数据库与 `controller-seal.key`。运行中断且结果待确认的写操作会标为「待核对」，可检查 Agent 的实际状态。Echo 工作台启用后有明确标为模拟的 VM 演示；真实虚拟化、端口映射、MySQL/PostgreSQL 联合验收和动态主题安排在后续里程碑。
 
+## 虚拟机控制台与后台页签
+
+在「宿主机 → 虚拟机」点一台实例的「管理」，即可打开独立的控制台页签。后台保留已打开的页面，切换时保留当前筛选；刷新浏览器后可恢复该窗口的页签。用页签上的关闭按钮或右侧菜单整理页面。
+
+实例控制台可以查看状态、系统、处理器、内存、磁盘和最近操作。管理员可点「用户访问链接」，默认生成只读链接，也可单独允许电源操作。用户打开链接后直接进入该实例控制台。链接仅授权一台实例，1 小时到期；当前有效链接可在后台撤销，Controller 重启或该 Agent 的连接凭据更新后失效。分享时请从用户可访问的 Controller HTTPS 地址生成链接。本机回环和 Vite 地址仅用于本机预览。
+
+实例控制台布局参考 [MMUI](https://github.com/danvei233/MMUI) 的概览及电源管理，使用本项目的 React 和 shadcn/ui 重新实现。后台跨路由页签移植自 [Ell Admin](https://github.com/A3S-Lab/ell/blob/8343d071647ae1c5e98125bfea32005570de93b9/src/components/custom/navbar.tsx)，保留了 [MIT 许可](web/public/licenses/ell-admin.txt)。
+
 ## 主控插件
 
 把兼容的零压缩 ZIP 放在 `<home>/plugin/`，契约放在 `<home>/Interface/`，在「主控插件」扫描并启用。基础 `plugin` 契约内置。主控使用相同的 `openice/sdk`、运行时和沙箱。Core 显示为 ID `0`；插件可以发布鉴权后的 JSON API `/p/<包名>/…`，独占契约路由位于 `/c/…`。主控和 Agent 可运行同一个包，开关、配置和数据库仍各自独立。

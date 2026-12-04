@@ -39,10 +39,11 @@ type Server struct {
 	loginRules BrowserLogin
 	attempts   *loginAttempts
 	validation *validator.Validate
+	consoles   *application.ConsoleAccess
 }
 
 func New(svc *application.Service, pluginHost Plugins, login BrowserLogin, machineToken string, assets fs.FS) *gin.Engine {
-	h := &Server{svc: svc, plugins: pluginHost, auth: newSessions(machineToken), loginRules: login, attempts: newLoginAttempts(), validation: validator.New(validator.WithRequiredStructEnabled())}
+	h := &Server{svc: svc, plugins: pluginHost, auth: newSessions(machineToken), loginRules: login, attempts: newLoginAttempts(), validation: validator.New(validator.WithRequiredStructEnabled()), consoles: application.NewConsoleAccess(svc)}
 	router := gin.New()
 	router.ContextWithFallback = true
 	_ = router.SetTrustedProxies(nil)
@@ -63,6 +64,7 @@ func New(svc *application.Service, pluginHost Plugins, login BrowserLogin, machi
 	api.GET("/session", func(c *gin.Context) { c.JSON(200, gin.H{"authenticated": true}) })
 	api.DELETE("/session", func(c *gin.Context) { h.auth.revoke(c); c.Status(204) })
 	api.GET("/core/info", h.info)
+	h.vmConsoleRoutes(router, api)
 	api.GET("/agents", func(c *gin.Context) { data, err := h.svc.Nodes(c); output(c, 200, data, err) })
 	api.POST("/agents", h.saveAgent)
 	api.GET("/agents/:id", func(c *gin.Context) { data, err := h.svc.Node(c, c.Param("id")); output(c, 200, data, err) })

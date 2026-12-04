@@ -93,24 +93,39 @@ func (s *Service) RemoteRead(ctx context.Context, id, what, pkg string) (json.Ra
 	return s.remote.Request(ctx, n, http.MethodGet, path, nil)
 }
 
-func (s *Service) requireEchoRoute(ctx context.Context, n domain.Node, method, path, unavailable string) error {
+type remoteRoute struct {
+	Package, Method, Path string
+	Available             bool
+}
+
+func (s *Service) remoteRoutes(ctx context.Context, n domain.Node) ([]remoteRoute, error) {
 	content, err := s.remote.Request(ctx, n, http.MethodGet, "/api/v1/routes", nil)
+	if err != nil {
+		return nil, err
+	}
+	var routes []remoteRoute
+	if json.Unmarshal(content, &routes) != nil {
+		return nil, &RemoteError{Code: "INCOMPATIBLE", Message: "Agent 路由目录格式不兼容"}
+	}
+	return routes, nil
+}
+func hasEchoRoute(routes []remoteRoute, method, path string) bool {
+	for _, r := range routes {
+		if r.Package == echoPackage && r.Method == method && r.Path == path && r.Available {
+			return true
+		}
+	}
+	return false
+}
+func (s *Service) requireEchoRoute(ctx context.Context, n domain.Node, method, path, unavailable string) error {
+	routes, err := s.remoteRoutes(ctx, n)
 	if err != nil {
 		return err
 	}
-	var routes []struct {
-		Package, Method, Path string
-		Available             bool
+	if !hasEchoRoute(routes, method, path) {
+		return &RemoteError{Code: "CAPABILITY_UNSUPPORTED", Status: 422, Message: unavailable}
 	}
-	if e := json.Unmarshal(content, &routes); e != nil {
-		return &RemoteError{Code: "INCOMPATIBLE", Message: "Agent 路由目录格式不兼容"}
-	}
-	for _, r := range routes {
-		if r.Package == echoPackage && r.Method == method && r.Path == path && r.Available {
-			return nil
-		}
-	}
-	return &RemoteError{Code: "CAPABILITY_UNSUPPORTED", Status: 422, Message: unavailable}
+	return nil
 }
 
 type Operation struct {
@@ -138,6 +153,10 @@ func (o Operation) target() (string, string, error) {
 }
 
 func (s *Service) Submit(ctx context.Context, actor, id string, op Operation) (domain.Task, error) {
+	return s.submit(ctx, actor, id, op, nil)
+}
+
+func (s *Service) submit(ctx context.Context, actor, id string, op Operation, revision *uint64) (domain.Task, error) {
 	if _, _, err := op.target(); err != nil {
 		return domain.Task{}, err
 	}
@@ -147,6 +166,9 @@ func (s *Service) Submit(ctx context.Context, actor, id string, op Operation) (d
 	n, err := s.Node(ctx, id)
 	if err != nil {
 		return domain.Task{}, err
+	}
+	if revision != nil && n.Revision != *revision {
+		return domain.Task{}, ErrConsoleAccess
 	}
 	now := s.now()
 	t := domain.Task{ID: rand.Text(), AgentID: id, Kind: op.Kind, Target: op.Target, Actor: actor, Revision: n.Revision, Payload: op.Body, Status: domain.Queued, CreatedAt: now, UpdatedAt: now}

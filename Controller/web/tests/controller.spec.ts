@@ -103,7 +103,7 @@ test('提交路由原始路径和 JSON 配置，任务视图能看到结果', as
   await page.getByLabel('JSON 配置').fill('{"listen":false}');
   await page.getByRole('button',{name:'提交配置'}).click();
   await expect.poll(() => requests.find(r => r.path.endsWith('/config') && r.method === 'PUT')?.data).toEqual({listen:false});
-  await page.getByRole('link',{name:'任务与审计'}).click();
+  await page.getByRole('navigation',{name:'平台运维'}).getByRole('link',{name:'任务与审计'}).click();
   await expect(page.getByText('task-config')).toBeVisible();
 });
 
@@ -142,4 +142,68 @@ test('窄屏导航、深色主题和删除冲突均可用', async ({page}, info)
   await expect(page.getByRole('button',{name:'删除分组',exact:true})).toBeFocused();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(390);
   await page.screenshot({path:info.outputPath('dark-mobile-inventory.png')});
+});
+
+test('后台页签保留宿主机筛选，关闭活动页签回到相邻页面', async ({page}) => {
+  await fixture(page);
+  await page.goto('/#/nodes');
+  const nav=page.getByRole('navigation',{name:'工作区页签'});
+  await expect(nav.getByRole('link',{name:'宿主机',exact:true})).toHaveAttribute('aria-current','page');
+  const search=page.getByLabel('搜索节点或地址');
+  await search.fill('北区');
+  await page.getByRole('navigation',{name:'平台运维'}).getByRole('link',{name:'任务与审计'}).click();
+  await expect(nav.getByRole('link',{name:'任务与审计'})).toHaveAttribute('aria-current','page');
+  await nav.getByRole('link',{name:'宿主机',exact:true}).click();
+  await expect(search).toHaveValue('北区');
+  await page.reload();
+  await expect(nav.getByRole('link',{name:'任务与审计'})).toBeVisible();
+  await nav.getByRole('link',{name:'任务与审计'}).click();
+  await nav.getByRole('button',{name:'关闭 任务与审计'}).click();
+  await expect(nav.getByRole('link',{name:'宿主机',exact:true})).toHaveAttribute('aria-current','page');
+  await expect(nav.getByRole('link',{name:'任务与审计'})).toHaveCount(0);
+});
+
+function testMachine(id:string,name:string,state='off') {
+  return {id,name,os:'Windows Server',state,vcpu:4,memory_gib:8,disk_gib:160};
+}
+
+test('后台管理为每台虚拟机打开独立控制台页签',async({page},info)=>{
+  await fixture(page);
+  const a=testMachine('alpha','ALPHA'),b=testMachine('bravo','BRAVO','running');
+  await page.route('**/api/v1/agents/edge/vms',r=>r.fulfill({json:[a,b]}));
+  await page.route(/\/api\/v1\/agents\/edge\/vms\/(alpha|bravo)$/,r=>r.fulfill({json:{vm:r.request().url().endsWith('/alpha')?a:b,power_actions:[],provider:'echo-simulator'}}));
+  await page.goto('/#/nodes/edge/vms');
+  await page.getByRole('link',{name:'管理 ALPHA'}).click();
+  await expect(page.getByRole('heading',{name:'ALPHA'})).toBeVisible();
+  await page.getByRole('link',{name:'返回虚拟机列表'}).click();
+  await page.getByRole('link',{name:'管理 BRAVO'}).click();
+  await expect(page.getByRole('heading',{name:'BRAVO'})).toBeVisible();
+  const tabs=page.getByRole('navigation',{name:'工作区页签'});
+  await tabs.getByRole('link',{name:'ALPHA',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'ALPHA'})).toBeVisible();
+  await expect(tabs.getByRole('link',{name:'BRAVO',exact:true})).toBeVisible();
+  await expect(page.getByRole('region',{name:'ALPHA',exact:true})).toBeVisible();
+  await page.screenshot({path:info.outputPath('admin-vm-console.png')});
+});
+
+test('用户链接打开同一控制台，电源操作通过独立的授权与任务接口',async({page})=>{
+  const paths:string[]=[];
+  let state='off';
+  await page.route('**/api/v1/**',async r=>{
+    const path=new URL(r.request().url()).pathname;
+    paths.push(path);
+    expect(r.request().headers().authorization).toBe('Console ticket');
+    if(path.endsWith('/power')){expect(r.request().postDataJSON()).toEqual({action:'start'});state='running';return r.fulfill({status:202,json:{id:'power-task',status:'queued'}});}
+    if(path.endsWith('/tasks/power-task'))return r.fulfill({json:{id:'power-task',status:'succeeded'}});
+    expect(path).toBe('/api/v1/vm-console');
+    return r.fulfill({json:{vm:testMachine('alpha','ALPHA',state),power_actions:state==='off'?['start']:['shutdown'],provider:'echo-simulator'}});
+  });
+  await page.goto('/#/console/ticket');
+  await expect(page.getByRole('heading',{name:'ALPHA'})).toBeVisible();
+  await expect(page.getByRole('navigation',{name:'工作区页签'})).toHaveCount(0);
+  await page.getByRole('button',{name:'开机',exact:true}).click();
+  await page.getByRole('dialog').getByRole('button',{name:'开机',exact:true}).click();
+  await expect(page.getByText('开机已完成')).toBeVisible();
+  await expect(page.getByText('运行中',{exact:true})).toBeVisible();
+  expect(paths).not.toContain('/api/v1/session');
 });

@@ -74,8 +74,23 @@ func TestRealControllerAndTwoAgents(t *testing.T) {
 			task := id(t, call(t, base, auth, "PUT", agent+"/plugins/com.example.presentation/state", map[string]any{"enabled": true}, 202))
 			waitTask(t, base, auth, task)
 			wantVMState(t, call(t, base, auth, "GET", agent+"/vms", nil, 200), "backup-node", "off")
-			task = id(t, call(t, base, auth, "POST", agent+"/vms/backup-node/power", map[string]any{"action": "start"}, 202))
+			vm := agent + "/vms/backup-node"
+			links := vm + "/console-links"
+			call(t, base, auth, "GET", vm, nil, 200)
+			grant := call(t, base, auth, "POST", links, map[string]any{"power": true}, 201)
+			var link struct{ ID, Token string }
+			if err := json.Unmarshal(grant, &link); err != nil || link.Token == "" || link.ID == "" {
+				t.Fatal("invalid console grant response")
+			}
+			guest := "Console " + link.Token
+			const guestVM = "/api/v1/vm-console"
+			wantField(t, callAuthorized(t, base, guest, "GET", guestVM, nil, 200), "provider", "echo-simulator")
+			callAuthorized(t, base, guest, "GET", "/api/v1/agents", nil, 401)
+			task = id(t, callAuthorized(t, base, guest, "POST", guestVM+"/power", map[string]any{"action": "start"}, 202))
 			waitTask(t, base, auth, task)
+			wantField(t, callAuthorized(t, base, guest, "GET", guestVM+"/tasks/"+task, nil, 200), "status", "succeeded")
+			call(t, base, auth, "DELETE", links+"/"+link.ID, nil, 204)
+			callAuthorized(t, base, guest, "GET", guestVM, nil, 401)
 			wantVMState(t, call(t, base, auth, "GET", agent+"/vms", nil, 200), "backup-node", "running")
 			task = id(t, call(t, base, auth, "PUT", agent+"/plugins/com.example.presentation/route", map[string]any{"method": "POST", "path": "/vms/:id/power", "enabled": false}, 202))
 			waitTask(t, base, auth, task)
@@ -117,6 +132,14 @@ func TestRealControllerAndTwoAgents(t *testing.T) {
 
 func call(t *testing.T, base, key, method, path string, body any, status int) []byte {
 	t.Helper()
+	auth := ""
+	if key != "" {
+		auth = "Bearer " + key
+	}
+	return callAuthorized(t, base, auth, method, path, body, status)
+}
+func callAuthorized(t *testing.T, base, auth, method, path string, body any, status int) []byte {
+	t.Helper()
 	b, _ := json.Marshal(body)
 	if body == nil {
 		b = nil
@@ -125,8 +148,8 @@ func call(t *testing.T, base, key, method, path string, body any, status int) []
 	if err != nil {
 		t.Fatal(err)
 	}
-	if key != "" {
-		req.Header.Set("Authorization", "Bearer "+key)
+	if auth != "" {
+		req.Header.Set("Authorization", auth)
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")

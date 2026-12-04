@@ -20,10 +20,14 @@ export const segment = encodeURIComponent;
 export const agentPath = (id:string, suffix?:string) => `agents/${segment(id)}${suffix ? `/${suffix}` : ''}`;
 export const pluginPath = (base:string, pkg:string, suffix:string) => `${base}${base ? '/' : ''}plugins/${segment(pkg)}/${suffix}`;
 
-export async function api<T = void>(path:string, method='GET', data?:unknown, signal?:AbortSignal):Promise<T> {
+export type APIClient = <T = void>(path:string,method?:string,data?:unknown,signal?:AbortSignal)=>Promise<T>;
+export const api:APIClient = (path,method,data,signal)=>request(path,method,data,signal);
+export const consoleClient = (token:string):APIClient => (path,method,data,signal)=>request(path,method,data,signal,token);
+
+async function request<T>(path:string, method='GET', data?:unknown, signal?:AbortSignal, consoleToken?:string):Promise<T> {
   const response = await fetch(`/api/v1/${path}`, {
-    method, signal, credentials:'same-origin', cache:'no-store', redirect:'error',
-    headers:{Accept:'application/json', ...(data === undefined ? {} : {'Content-Type':'application/json'})},
+    method, signal, credentials:consoleToken===undefined?'same-origin':'omit', cache:'no-store', redirect:'error',
+    headers:{Accept:'application/json', ...(consoleToken===undefined?{}:{Authorization:`Console ${consoleToken}`}), ...(data === undefined ? {} : {'Content-Type':'application/json'})},
     body:data === undefined ? undefined : JSON.stringify(data),
   });
   const raw = await response.text();
@@ -31,14 +35,14 @@ export async function api<T = void>(path:string, method='GET', data?:unknown, si
   try { value = raw ? JSON.parse(raw) : undefined; }
   catch { if (response.ok) throw new Error('服务返回了无效的 JSON。'); }
   if (!response.ok) {
-    if (response.status === 401 && path !== 'session') window.dispatchEvent(new Event('openice-session-expired'));
+    if (response.status === 401 && path !== 'session' && consoleToken===undefined) window.dispatchEvent(new Event('openice-session-expired'));
     const problem = value?.error;
     throw new APIError(problem?.message || (typeof problem === 'string' ? problem : '') || `请求失败（HTTP ${response.status}）`, response.status, problem?.code);
   }
   return value as T;
 }
 
-export function useResource<T>(path:string, interval?:number) {
+export function useResource<T>(path:string, interval?:number, client:APIClient=api) {
   const [resource,setResource] = useState<{data?:T;error?:unknown;pending:boolean}>({pending:true});
   const [serial,bump] = useState(0);
   const reload = useCallback(() => bump(n=>n+1), []);
@@ -49,7 +53,7 @@ export function useResource<T>(path:string, interval?:number) {
       if (controller || (!manual && document.hidden)) return;
       controller = new AbortController();
       if (manual) setResource(old=>({...old,error:undefined,pending:true}));
-      api<T>(path,'GET',undefined,controller.signal).then(
+      client<T>(path,'GET',undefined,controller.signal).then(
         data => { if (active) setResource({data,pending:false}); },
         error => { if (active) setResource(old=>({data:old.data,error,pending:false})); },
       ).finally(()=>{controller=undefined;});
@@ -57,7 +61,7 @@ export function useResource<T>(path:string, interval?:number) {
     load(true);
     const timer = interval ? window.setInterval(()=>load(false),interval) : undefined;
     return () => { active=false; controller?.abort(); window.clearInterval(timer); };
-  },[path,serial,interval]);
+  },[path,serial,interval,client]);
   return {...resource,reload};
 }
 

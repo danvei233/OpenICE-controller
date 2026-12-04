@@ -68,3 +68,21 @@ a,button{touch-action:manipulation}button:not([disabled]),summary{cursor:pointer
 .password-field input{padding-right:40px}
 .password-field button{position:absolute;right:4px;top:50%;transform:translateY(-50%)}
 @media(max-width:640px){.signin-capabilities{display:none}}
+
+.workspace-tabs{position:sticky;top:64px;z-index:8;display:flex;align-items:center;gap:.4rem;padding:.35rem .75rem .35rem 1rem;min-width:0;border-bottom:1px solid var(--border);background:var(--background)}
+.workspace-tab-scroll{display:flex;flex:1 1 0;min-width:0;align-items:center;gap:.35rem;overflow-x:auto;scrollbar-width:thin;padding:.15rem}
+.workspace-tab{display:flex;align-items:center;flex:none;max-width:min(32rem,72vw);min-height:2rem;border:1px solid transparent;border-radius:.5rem;color:var(--muted-foreground);transition:background-color 150ms,color 150ms,border-color 150ms}
+.workspace-tab:hover{background:var(--accent-surface);color:var(--accent-foreground)}
+.workspace-tab[data-active=true]{color:var(--accent-blue);background:var(--accent-blue-fill);border-color:var(--accent-blue-line);font-weight:600}
+.workspace-tab a{display:flex;align-items:center;gap:.45rem;padding:.35rem .6rem;min-width:0;font-size:.8125rem;white-space:nowrap}
+.workspace-tab a>svg{flex:none}.workspace-tab a>span{overflow:hidden;text-overflow:ellipsis}
+.workspace-tab-close{display:grid;place-items:center;flex:none;width:1.5rem;height:1.5rem;margin-right:.2rem;border-radius:.3rem;color:var(--muted-foreground)}
+.workspace-tab-close:hover{background:var(--background);color:var(--foreground)}
+.workspace-tab:is(a,button):focus-visible,.workspace-tab :is(a,button):focus-visible{outline:2px solid var(--ring);outline-offset:-1px;border-radius:.3rem}
+.workspace-tab-menu{z-index:60;padding:.25rem;min-width:9rem;border:1px solid var(--border);border-radius:.5rem;background:var(--popover);color:var(--popover-foreground);box-shadow:0 6px 20px #0002;font-size:.875rem}
+.workspace-tab-menu>[role=menuitem]{padding:.4rem .65rem;border-radius:.25rem;outline:none;cursor:default}.workspace-tab-menu>[data-highlighted]{background:var(--accent-surface)}.workspace-tab-menu>[data-disabled]{opacity:.45}
+.workspace-page[data-visible=true]{animation:workspace-enter 170ms ease-out both}
+@keyframes workspace-enter{from{opacity:.6;transform:translateY(3px)}to{opacity:1;transform:translateY(0)}}
+@media(prefers-reduced-motion:reduce){.workspace-page[data-visible=true]{animation:none}.workspace-tab{transition:none}}
+
+@media(max-width:640px){.workspace-tabs{top:53px;padding-inline:.65rem}}
